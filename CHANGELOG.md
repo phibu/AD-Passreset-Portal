@@ -8,6 +8,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+- Pin `System.Security.Cryptography.Pkcs` to 10.0.13 (transitive via MailKit/MimeKit) to fix
+  GHSA-846f-f764-76mx (high, DoS) and GHSA-2fmv-rv2c-59x7 (moderate, DoS).
+- ClientApp: `npm audit fix` plus vitest 4.1.12 clears all npm advisories (1 critical, 9 high,
+  11 moderate). All affected packages are dev/build-time only; no production dependency changed.
+
 ---
 
 ## [2.1.0] — 2026-06-22
