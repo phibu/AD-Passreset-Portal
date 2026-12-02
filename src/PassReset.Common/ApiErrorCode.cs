@@ -44,7 +44,10 @@ public enum ApiErrorCode
     /// <summary>The password is in Pwned database</summary>
     PwnedPassword = 12,
 
-    /// <summary>Password was changed too recently; minimum password age has not elapsed.</summary>
+    /// <summary>
+    /// Password was changed too recently. Only the debug provider returns this code; both Provider
+    /// Modes return <see cref="PasswordTooRecentlyChanged"/>. Kept so the numeric values stay stable.
+    /// </summary>
     PasswordTooYoung = 13,
 
     /// <summary>The user account is disabled.</summary>
@@ -66,9 +69,9 @@ public enum ApiErrorCode
     ApproachingLockout = 18,
 
     /// <summary>
-    /// Active Directory rejected the password change because the domain's minimum password age
-    /// (<c>minPwdAge</c>) has not yet elapsed since the previous change. Distinct from
-    /// <see cref="PasswordTooYoung"/> which is the portal-side pre-check.
+    /// The domain's minimum password age (<c>minPwdAge</c>) has not yet elapsed since the previous
+    /// change. Returned by the Change Eligibility min-age rule and by the directory write when AD
+    /// itself rejects the change, in both Provider Modes.
     /// </summary>
     PasswordTooRecentlyChanged = 19,
 
