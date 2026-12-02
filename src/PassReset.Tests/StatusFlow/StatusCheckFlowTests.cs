@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PassReset.Common;
 using PassReset.Common.ChangeFlow;
@@ -28,14 +30,68 @@ public class StatusCheckFlowTests
 
     private static RequestContext Ctx() => new(ClientIp: "10.0.0.1", TraceId: "trace-123");
 
+    // Captures the rendered message of every log call.
+    private sealed class RecordingLogger : ILogger<StatusCheckFlow>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Entries.Add((logLevel, formatter(state, exception)));
+    }
+
     private static (StatusCheckFlow flow, IPasswordStatusReader reader, IRecaptchaVerifier recaptcha,
-        ISiemService siem) Build(IRecaptchaGateSettings settings, IErrorRedactor? redactor = null)
+        ISiemService siem) Build(IRecaptchaGateSettings settings, IErrorRedactor? redactor = null,
+        ILogger<StatusCheckFlow>? logger = null)
     {
         var reader = Substitute.For<IPasswordStatusReader>();
         var recaptcha = Substitute.For<IRecaptchaVerifier>();
         var siem = Substitute.For<ISiemService>();
-        var flow = new StatusCheckFlow(reader, recaptcha, siem, redactor ?? new ProductionRuleRedactor(), settings);
+        var flow = new StatusCheckFlow(reader, recaptcha, siem, redactor ?? new ProductionRuleRedactor(), settings,
+            logger ?? NullLogger<StatusCheckFlow>.Instance);
         return (flow, reader, recaptcha, siem);
+    }
+
+    [Fact]
+    public async Task ForgedUsername_CannotBreakTheLogLine()
+    {
+        var log = new RecordingLogger();
+        var (flow, reader, _, _) = Build(new TestGateSettings(), logger: log);
+        reader.GetUserPasswordStatusAsync(default!, default!).ReturnsForAnyArgs(Failure(ApiErrorCode.InvalidCredentials));
+
+        await flow.HandleAsync(Req(user: "alice\r\nINFO forged"), Ctx());
+
+        var line = Assert.Single(log.Entries).Message;
+        Assert.DoesNotContain('\n', line);
+        Assert.Equal(
+            "PasswordChange outcome=StatusFailed:InvalidCredentials user=alice\\r\\nINFO forged ip=10.0.0.1", line);
+    }
+
+    // The app-log line the pre-flow controller wrote for every Status Check decision.
+    [Fact]
+    public async Task EachDecision_WritesOutcomeLogLine()
+    {
+        var log = new RecordingLogger();
+        var (captchaFlow, _, recaptcha, _) = Build(new TestGateSettings { RecaptchaEnabled = true }, logger: log);
+        recaptcha.VerifyAsync(default!, default!, default!).ReturnsForAnyArgs(false);
+        await captchaFlow.HandleAsync(Req(), Ctx());
+
+        var (failFlow, failReader, _, _) = Build(new TestGateSettings(), logger: log);
+        failReader.GetUserPasswordStatusAsync(default!, default!).ReturnsForAnyArgs(Failure(ApiErrorCode.UserNotFound));
+        await failFlow.HandleAsync(Req(), Ctx());
+
+        var (okFlow, okReader, _, _) = Build(new TestGateSettings(), logger: log);
+        okReader.GetUserPasswordStatusAsync(default!, default!).ReturnsForAnyArgs(
+            new PasswordStatus(true, null, null, true, ExpirySource.Resolved, null));
+        await okFlow.HandleAsync(Req(), Ctx());
+
+        Assert.Equal(
+            [
+                (LogLevel.Information, "PasswordChange outcome=StatusRecaptchaFailed user=alice ip=10.0.0.1"),
+                (LogLevel.Information, "PasswordChange outcome=StatusFailed:UserNotFound user=alice ip=10.0.0.1"),
+                (LogLevel.Information, "PasswordChange outcome=StatusChecked user=alice ip=10.0.0.1"),
+            ],
+            log.Entries);
     }
 
     [Fact]

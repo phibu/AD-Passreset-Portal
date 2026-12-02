@@ -429,7 +429,8 @@ try
         sp.GetRequiredService<IRecaptchaVerifier>(),
         sp.GetRequiredService<ISiemService>(),
         sp.GetRequiredService<IErrorRedactor>(),
-        sp.GetRequiredService<IRecaptchaGateSettings>()));
+        sp.GetRequiredService<IRecaptchaGateSettings>(),
+        sp.GetRequiredService<ILogger<StatusCheckFlow>>()));
 
     // ─── AD password-policy cache (FEAT-002) ─────────────────────────────────────
     builder.Services.AddMemoryCache();

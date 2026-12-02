@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using PassReset.Common.ChangeFlow;
 
 namespace PassReset.Common.StatusFlow;
@@ -11,13 +12,15 @@ public sealed class StatusCheckFlow(
     IRecaptchaVerifier recaptcha,
     ISiemService siem,
     IErrorRedactor redactor,
-    IRecaptchaGateSettings settings) : IStatusCheckFlow
+    IRecaptchaGateSettings settings,
+    ILogger<StatusCheckFlow> logger) : IStatusCheckFlow
 {
     private readonly IPasswordStatusReader _reader = reader;
     private readonly IRecaptchaVerifier _recaptcha = recaptcha;
     private readonly ISiemService _siem = siem;
     private readonly IErrorRedactor _redactor = redactor;
     private readonly IRecaptchaGateSettings _settings = settings;
+    private readonly ILogger<StatusCheckFlow> _logger = logger;
 
     /// <inheritdoc />
     public async Task<StatusCheckOutcome> HandleAsync(StatusCheckRequest request, RequestContext context)
@@ -42,8 +45,17 @@ public sealed class StatusCheckFlow(
         return StatusCheckOutcome.Success(status);
     }
 
+    /// <summary>
+    /// Writes the app-log outcome line (same template the pre-flow controller used, so log
+    /// searches keep working) and the SIEM audit event for one decision point.
+    /// </summary>
     private void Audit(SiemEventType eventType, string outcome, StatusCheckRequest request,
-        RequestContext context) =>
+        RequestContext context)
+    {
+        _logger.LogInformation(
+            "PasswordChange outcome={Outcome} user={User} ip={Ip}",
+            outcome, LogSanitizer.ForLog(request.Username), context.ClientIp);
+
         _siem.LogEvent(new AuditEvent(
             EventType: eventType,
             Outcome:   outcome,
@@ -51,4 +63,5 @@ public sealed class StatusCheckFlow(
             ClientIp:  context.ClientIp,
             TraceId:   context.TraceId,
             Detail:    null));
+    }
 }
