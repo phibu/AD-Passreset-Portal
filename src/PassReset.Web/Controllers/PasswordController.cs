@@ -229,6 +229,9 @@ public sealed class PasswordController : ControllerBase
 
         if (!ModelState.IsValid)
         {
+            _logger.LogInformation(
+                "PasswordChange outcome={Outcome} user={User} ip={Ip}",
+                "StatusValidationFailed", model.Username, clientIp);
             _siemService.LogEvent(new AuditEvent(
                 EventType: SiemEventType.ValidationFailed,
                 Outcome:   "StatusValidationFailed",
