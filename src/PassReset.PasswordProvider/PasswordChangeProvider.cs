@@ -504,18 +504,38 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
     /// <summary>
     /// STAB-004: classifies an HRESULT raised during ChangePassword into an
     /// <see cref="ApiErrorCode"/>. Returns <c>null</c> when the HRESULT is not one of the
-    /// known policy-violation codes (caller then preserves existing fallback behavior).
+    /// known codes (caller then preserves existing fallback behavior).
     /// Shared by the COMException and UnauthorizedAccessException catch blocks so the
     /// mapping is identical regardless of which exception type AccountManagement surfaces.
     /// </summary>
+    /// <remarks>
+    /// A wrong current password maps to <see cref="ApiErrorCode.InvalidCredentials"/>. This must
+    /// happen BEFORE the SetPassword fallback gate: the logon check in
+    /// <c>ValidateUserCredentials</c> can accept the user's previous password (NTLM
+    /// OldPasswordAllowedPeriod), and AD then rejects it in ChangePassword. Falling back to the
+    /// administrative SetPassword there would let a caller without the current password set one.
+    /// </remarks>
     internal static ApiErrorCode? ClassifyChangePasswordHResult(int hresult)
     {
         const int E_ACCESSDENIED = unchecked((int)0x80070005);
         const int ERROR_DS_CONSTRAINT_VIOLATION = unchecked((int)0x8007202F);
-        return hresult is E_ACCESSDENIED or ERROR_DS_CONSTRAINT_VIOLATION
-            ? ApiErrorCode.PasswordTooRecentlyChanged
-            : null;
+        const int ERROR_INVALID_PASSWORD = unchecked((int)0x80070056);
+        const int ERROR_WRONG_PASSWORD = unchecked((int)0x8007052B);
+        const int ERROR_LOGON_FAILURE = unchecked((int)0x8007052E);
+        return hresult switch
+        {
+            E_ACCESSDENIED or ERROR_DS_CONSTRAINT_VIOLATION => ApiErrorCode.PasswordTooRecentlyChanged,
+            ERROR_INVALID_PASSWORD or ERROR_WRONG_PASSWORD or ERROR_LOGON_FAILURE => ApiErrorCode.InvalidCredentials,
+            _ => null,
+        };
     }
+
+    /// <summary>The <see cref="ApiErrorException"/> for a classified ChangePassword failure, with a message that matches its code.</summary>
+    internal static ApiErrorException ClassifiedChangePasswordError(ApiErrorCode code) => new(
+        code == ApiErrorCode.InvalidCredentials
+            ? "Current password is incorrect."
+            : "Your password was changed too recently. Please wait before trying again.",
+        code);
 
     /// <summary>
     /// Decides whether a <c>ChangePassword</c> COMException (already determined NOT to be a
@@ -542,9 +562,7 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
     {
         var classified = ClassifyChangePasswordHResult(ex.HResult);
         if (classified is not null)
-            throw new ApiErrorException(
-                "Your password was changed too recently. Please wait before trying again.",
-                classified.Value);
+            throw ClassifiedChangePasswordError(classified.Value);
         throw ex;
     }
 
@@ -557,21 +575,21 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
         catch (System.Runtime.InteropServices.COMException comEx)
         {
             // BUG-002 / STAB-004: classify well-known HResults BEFORE any SetPassword fallback.
-            // Min-age rejection must never be routed through SetPassword (which bypasses history).
+            // Neither a min-age rejection nor a wrong current password may ever be routed through
+            // SetPassword (which bypasses history and does not need the current password).
             var classified = ClassifyChangePasswordHResult(comEx.HResult);
             if (classified is not null)
             {
                 ExceptionChainLogger.LogExceptionChain(_logger, comEx,
                     "AD rejected ChangePassword for {User} with HRESULT=0x{Hex:X8}; message={Message}. " +
-                    "Treating as minimum-password-age violation. If this user IS allowed to change password, " +
-                    "verify the service account has the 'Change Password' extended right.",
+                    "Classified as {Code}; SetPassword fallback not attempted. For a min-age result: if this " +
+                    "user IS allowed to change password, verify the service account has the 'Change Password' extended right.",
                     userPrincipal.SamAccountName,
                     comEx.HResult,
-                    comEx.Message);
+                    comEx.Message,
+                    classified.Value.ToString());
 
-                throw new ApiErrorException(
-                    "Your password was changed too recently. Please wait before trying again.",
-                    classified.Value);
+                throw ClassifiedChangePasswordError(classified.Value);
             }
 
             // COMException is thrown by System.DirectoryServices when the LDAP operation is

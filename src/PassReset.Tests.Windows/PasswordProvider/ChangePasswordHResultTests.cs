@@ -45,6 +45,29 @@ public class ChangePasswordHResultTests
         Assert.Equal(ApiErrorCode.PasswordTooRecentlyChanged, thrown.ErrorCode);
     }
 
+    // ── A wrong current password is classified BEFORE the SetPassword fallback gate, so the ──
+    // ── administrative reset can never run for a caller who does not know the password.      ──
+
+    [Theory]
+    [InlineData(unchecked((int)0x80070056))] // ERROR_INVALID_PASSWORD
+    [InlineData(unchecked((int)0x8007052B))] // ERROR_WRONG_PASSWORD
+    [InlineData(unchecked((int)0x8007052E))] // ERROR_LOGON_FAILURE
+    public void WrongCurrentPassword_MapsToInvalidCredentials(int hresult)
+    {
+        Assert.Equal(ApiErrorCode.InvalidCredentials, PasswordChangeProvider.ClassifyChangePasswordHResult(hresult));
+    }
+
+    [Fact]
+    public void MapUnauthorizedAccess_WrongPassword_ThrowsInvalidCredentials_WithAMatchingMessage()
+    {
+        var ex = new UnauthorizedAccessException("wrong password") { HResult = unchecked((int)0x80070056) };
+
+        var thrown = Assert.Throws<ApiErrorException>(() => PasswordChangeProvider.MapUnauthorizedAccess(ex));
+
+        Assert.Equal(ApiErrorCode.InvalidCredentials, thrown.ErrorCode);
+        Assert.DoesNotContain("too recently", thrown.Message);
+    }
+
     [Fact]
     public void MapUnauthorizedAccess_PermissionDenied_Rethrows()
     {

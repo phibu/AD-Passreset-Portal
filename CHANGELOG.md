@@ -14,6 +14,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - **Password-eligibility checks moved into a shared module.** The pwned-password check and the AD minimum-length check now live in `PassReset.Common.ChangeEligibility` instead of the directory adapter. The minimum length comes from the cached AD policy (refreshed hourly). *(common, provider, web)*
 - **Portal lockout store hardening.** The portal lockout counts every failed sign-in on the Password Change and the Status Check the same way, and its in-memory store now has a soft cap (10,000) and a hard cap (100,000 entries). See [ADR-0003](docs/adr/0003-portal-lockout-counting-and-store-bounds.md). *(common)*
 - **Current password checked first on a Password Change.** Both directory adapters now verify the current password before the group, permission and minimum-age checks. In LDAP mode this adds one user bind per change (password-expired and must-change accounts still pass). See [ADR-0004](docs/adr/0004-change-check-order.md). *(provider)*
+- **Clearer classification of Windows ChangePassword errors.** A wrong current password reported by ChangePassword now returns `InvalidCredentials` with a matching message, and like a minimum-age rejection it never reaches the `AllowSetPasswordFallback` path. *(provider)*
 - **Startup log names the directory adapter.** The `PassReset starting` line now includes `DirectoryAdapter: …` (for example `LdapPasswordChangeProvider`). *(web)*
 
 ### Added
