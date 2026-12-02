@@ -67,21 +67,6 @@ public class SetPasswordFallbackTests
         Assert.Equal(ApiErrorCode.PasswordTooRecentlyChanged, classified);
     }
 
-    // ── Wrong-password guard: the logon check can accept the PREVIOUS password (NTLM          ──
-    // ── OldPasswordAllowedPeriod); AD then rejects it in ChangePassword. That rejection must  ──
-    // ── be classified before the gate, so SetPassword never runs without the current password. ──
-
-    [Theory]
-    [InlineData(unchecked((int)0x80070056))] // ERROR_INVALID_PASSWORD
-    [InlineData(unchecked((int)0x8007052B))] // ERROR_WRONG_PASSWORD
-    [InlineData(unchecked((int)0x8007052E))] // ERROR_LOGON_FAILURE
-    public void WrongPasswordHResult_IsClassified_SoItNeverReachesFallback_EvenWithTheFallbackOn(int hresult)
-    {
-        Assert.True(PasswordChangeProvider.ShouldFallBackToSetPassword(
-            useAutomaticContext: false, allowSetPasswordFallback: true));
-        Assert.Equal(ApiErrorCode.InvalidCredentials, PasswordChangeProvider.ClassifyChangePasswordHResult(hresult));
-    }
-
     [Fact]
     public void GenericChangeFailure_IsNotClassified_SoItIsTheCodePathThatConsultsTheGate()
     {

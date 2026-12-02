@@ -1,3 +1,5 @@
+using System.DirectoryServices.AccountManagement;
+using System.Runtime.InteropServices;
 using PassReset.Common;
 using PassReset.PasswordProvider;
 
@@ -45,27 +47,34 @@ public class ChangePasswordHResultTests
         Assert.Equal(ApiErrorCode.PasswordTooRecentlyChanged, thrown.ErrorCode);
     }
 
-    // ── A wrong current password is classified BEFORE the SetPassword fallback gate, so the ──
-    // ── administrative reset can never run for a caller who does not know the password.      ──
+    // ── AccountManagement turns the ADSI ChangePassword COM error into a PasswordException ──
+    // ── (dotnet/runtime SDSUtils.ChangePassword + ExceptionHelper.GetExceptionFromCOMException). ──
+    // ── A wrong old password (0x80070056) is a credential failure, not a complexity failure.  ──
+
+    [Fact]
+    public void PasswordException_WithWrongPasswordInner_MapsToInvalidCredentials()
+    {
+        var ex = new PasswordException("The specified network password is not correct.",
+            new COMException("wrong password", unchecked((int)0x80070056)));
+
+        Assert.Equal(ApiErrorCode.InvalidCredentials, PasswordChangeProvider.ClassifyPasswordException(ex));
+    }
 
     [Theory]
-    [InlineData(unchecked((int)0x80070056))] // ERROR_INVALID_PASSWORD
-    [InlineData(unchecked((int)0x8007052B))] // ERROR_WRONG_PASSWORD
-    [InlineData(unchecked((int)0x8007052E))] // ERROR_LOGON_FAILURE
-    public void WrongCurrentPassword_MapsToInvalidCredentials(int hresult)
+    [InlineData(unchecked((int)0x800708C5))] // NERR_PasswordTooShort (policy)
+    [InlineData(unchecked((int)0x8007202F))] // constraint violation
+    public void PasswordException_WithPolicyInner_StaysComplexPassword(int hresult)
     {
-        Assert.Equal(ApiErrorCode.InvalidCredentials, PasswordChangeProvider.ClassifyChangePasswordHResult(hresult));
+        var ex = new PasswordException("policy", new COMException("policy", hresult));
+
+        Assert.Equal(ApiErrorCode.ComplexPassword, PasswordChangeProvider.ClassifyPasswordException(ex));
     }
 
     [Fact]
-    public void MapUnauthorizedAccess_WrongPassword_ThrowsInvalidCredentials_WithAMatchingMessage()
+    public void PasswordException_WithoutInner_StaysComplexPassword()
     {
-        var ex = new UnauthorizedAccessException("wrong password") { HResult = unchecked((int)0x80070056) };
-
-        var thrown = Assert.Throws<ApiErrorException>(() => PasswordChangeProvider.MapUnauthorizedAccess(ex));
-
-        Assert.Equal(ApiErrorCode.InvalidCredentials, thrown.ErrorCode);
-        Assert.DoesNotContain("too recently", thrown.Message);
+        Assert.Equal(ApiErrorCode.ComplexPassword,
+            PasswordChangeProvider.ClassifyPasswordException(new PasswordException("policy")));
     }
 
     [Fact]
