@@ -28,7 +28,7 @@ namespace PassReset.Tests.Windows.PasswordProvider;
 /// the <c>FakeInvalidCredsProvider</c> stub and the end-to-end debug provider —
 /// they do NOT drive the real <c>PasswordChangeProvider</c> catch blocks at
 /// <c>ChangePasswordInternal</c> lines 485 / 505 / 515, <c>ValidateUserCredentials</c>
-/// line 345, <c>ClearMustChangeFlag</c> line 466, or <c>ReadGroupFacts</c>
+/// line 345, <c>ClearMustChangeFlag</c> line 466, or <c>ReadGroupNames</c>
 /// that actually call <see cref="ExceptionChainLogger.LogExceptionChain"/>.
 /// Driving those paths requires either a live <c>UserPrincipal</c> (impossible
 /// without a domain controller) or refactoring <c>PasswordChangeProvider</c> to

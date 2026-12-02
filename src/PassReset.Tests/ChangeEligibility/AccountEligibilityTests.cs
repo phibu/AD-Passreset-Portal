@@ -82,18 +82,34 @@ public sealed class AccountEligibilityTests
     }
 
     [Fact]
-    public void NoGroupRuleConfigured_NeedsNoGroupLookup_AndBlocksNothing()
+    public void NoGroupRuleConfigured_DoesNotReadTheGroups_AndBlocksNothing()
     {
         var sut = BuildSut(allowed: new(), restricted: null);
+        var reads = 0;
 
-        Assert.False(sut.NeedsGroupMembership);
-        Assert.Null(sut.Evaluate(AccountFacts.GroupLookupFailed("alice")));
+        var result = sut.Evaluate(AccountFacts.ReadGroupsOnDemand("alice", () => { reads++; return null; }));
+
+        Assert.Null(result);
+        Assert.Equal(0, reads);
     }
 
     [Fact]
-    public void AGroupRuleConfigured_NeedsTheGroupLookup()
+    public void AGroupRuleConfigured_ReadsTheGroupsOnDemand()
     {
-        Assert.True(BuildSut(allowed: new() { "Helpdesk" }).NeedsGroupMembership);
-        Assert.True(BuildSut(restricted: new() { "Domain Admins" }).NeedsGroupMembership);
+        var sut = BuildSut(restricted: new() { "Domain Admins" });
+
+        var result = sut.Evaluate(AccountFacts.ReadGroupsOnDemand("alice", () => new[] { "Domain Admins" }));
+
+        Assert.Equal(ApiErrorCode.ChangeNotPermitted, result?.ErrorCode);
+    }
+
+    [Fact]
+    public void OnDemandReadFails_IsTreatedAsAFailedLookup()
+    {
+        var sut = BuildSut(restricted: new() { "Domain Admins" });
+
+        var result = sut.Evaluate(AccountFacts.ReadGroupsOnDemand("alice", () => null));
+
+        Assert.Equal(ApiErrorCode.ChangeNotPermitted, result?.ErrorCode);
     }
 }

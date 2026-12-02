@@ -95,12 +95,10 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
                 return new ApiErrorItem(ApiErrorCode.InvalidCredentials);
             }
 
-            // Account rules (Change Eligibility): this adapter reads the facts, the evaluator decides.
-            // The group read is skipped when no group rule is configured.
-            var facts = _accountEligibility.NeedsGroupMembership
-                ? ReadGroupFacts(userPrincipal, username)
-                : AccountFacts.WithGroups(username, Array.Empty<string>());
-            var accountItem = _accountEligibility.Evaluate(facts);
+            // Account rules (Change Eligibility): this adapter supplies the facts, the evaluator decides.
+            // The evaluator runs the group read only when a group rule is configured.
+            var accountItem = _accountEligibility.Evaluate(
+                AccountFacts.ReadGroupsOnDemand(username, () => ReadGroupNames(userPrincipal)));
             if (accountItem != null)
                 return accountItem;
 
@@ -410,15 +408,17 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
 
     /// <summary>
     /// Reads the user's group names for Change Eligibility: <c>GetGroups()</c> first, then
-    /// <c>GetAuthorizationGroups()</c>. When both fail, reports a failed lookup; the evaluator
+    /// <c>GetAuthorizationGroups()</c>. Returns <c>null</c> when both fail; the evaluator
     /// then decides per <see cref="PasswordChangeOptions.AllowOnGroupCheckFailure"/>.
     /// </summary>
-    private AccountFacts ReadGroupFacts(UserPrincipal userPrincipal, string username)
+    private List<string>? ReadGroupNames(UserPrincipal userPrincipal)
     {
+        // Materialise inside each try: PrincipalSearchResult enumerates lazily and can throw then.
+        static List<string> Names(PrincipalSearchResult<Principal> groups) => groups.Select(g => g.Name).ToList();
+
         try
         {
-            // Materialise inside the try: PrincipalSearchResult enumerates lazily and can throw then.
-            return AccountFacts.WithGroups(username, userPrincipal.GetGroups().Select(g => g.Name).ToList());
+            return Names(userPrincipal.GetGroups());
         }
         catch (Exception ex)
         {
@@ -429,14 +429,13 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
 
         try
         {
-            return AccountFacts.WithGroups(username,
-                userPrincipal.GetAuthorizationGroups().Select(g => g.Name).ToList());
+            return Names(userPrincipal.GetAuthorizationGroups());
         }
         catch (Exception ex)
         {
             _logger.LogError(new EventId(888), ex,
                 "GetAuthorizationGroups() also failed for {User}", userPrincipal.UserPrincipalName);
-            return AccountFacts.GroupLookupFailed(username);
+            return null;
         }
     }
 

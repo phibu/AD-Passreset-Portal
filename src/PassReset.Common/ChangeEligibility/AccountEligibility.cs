@@ -20,20 +20,21 @@ public sealed class AccountEligibility : IAccountEligibility
         _log = log;
     }
 
-    /// <inheritdoc />
-    public bool NeedsGroupMembership =>
+    private bool HasGroupRule =>
         _options.Value.RestrictedAdGroups is { Count: > 0 } || _options.Value.AllowedAdGroups is { Count: > 0 };
 
     /// <inheritdoc />
     public ApiErrorItem? Evaluate(AccountFacts facts)
     {
-        if (!NeedsGroupMembership)
+        // No group rule: never read the groups (saves the directory round-trip).
+        if (!HasGroupRule)
             return null;
 
         if (facts.GroupNames is null)
         {
+            // The adapter already logged the lookup fault as an error; this logs the decision.
             var allow = _options.Value.AllowOnGroupCheckFailure;
-            _log.LogError(
+            _log.LogWarning(
                 "Group lookup failed for {Username}; cannot evaluate group policy — {Action} per AllowOnGroupCheckFailure={Flag}",
                 facts.Username, allow ? "allowing" : "denying", allow);
             return allow ? null : NotPermitted();

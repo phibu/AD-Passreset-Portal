@@ -9,13 +9,8 @@ namespace PassReset.Common.ChangeEligibility;
 public interface IAccountEligibility
 {
     /// <summary>
-    /// True when a group rule is configured. When false, the adapter can skip the group lookup.
-    /// </summary>
-    bool NeedsGroupMembership { get; }
-
-    /// <summary>
     /// Returns <see cref="ApiErrorCode.ChangeNotPermitted"/> when the account rules block the change,
-    /// otherwise <c>null</c>.
+    /// otherwise <c>null</c>. Reads <see cref="AccountFacts.GroupNames"/> only when a group rule is configured.
     /// </summary>
     ApiErrorItem? Evaluate(AccountFacts facts);
 }

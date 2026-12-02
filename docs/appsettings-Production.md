@@ -223,7 +223,8 @@ If you change `path`, ensure the app pool identity has `Modify` rights on the pa
 | `EnforceMinimumPasswordAge` | bool | `true` | Blocks changes before the AD minimum password age (minPwdAge) has elapsed. |
 | `UpdateLastPassword` | bool | `false` | Updates the `pwdLastSet` attribute after change. Usually not required. |
 | `RestrictedAdGroups` | string[] | See default | Users in these groups are blocked from changing their password. |
-| `AllowedAdGroups` | string[] | `[]` | If non-empty, only users in these groups may use the tool. Leave empty to allow all users. |
+| `AllowedAdGroups` | string[] | `[]` | If non-empty, only users in these groups may use the tool. Leave empty to allow all users. A user in both a restricted and an allowed group is blocked. |
+| `AllowOnGroupCheckFailure` | bool | `false` | Applies only when `RestrictedAdGroups` or `AllowedAdGroups` is set. When the portal cannot read the user's groups (Windows: `GetGroups` and `GetAuthorizationGroups` both fail; LDAP: the `memberOf` read fails), `true` allows the change and `false` blocks it. The same in both Provider Modes. |
 | `LdapHostnames` | string[] | `[""]` | One or more hostnames or IPs of domain controllers. Used when `UseAutomaticContext` is `false`. |
 | `LdapPort` | int | `636` | LDAP/LDAPS port. Default `636` (LDAPS). Use `389` for plain LDAP (not recommended). |
 | `LdapUseSsl` | bool | `true` | Enables LDAPS (LDAP over TLS). Set to `false` only when LDAPS is unavailable. |

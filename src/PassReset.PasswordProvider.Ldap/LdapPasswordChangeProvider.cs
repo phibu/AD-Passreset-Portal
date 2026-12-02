@@ -135,14 +135,10 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
                 return new ApiErrorItem(ApiErrorCode.Generic, "Unexpected directory error.");
         }
 
-        // Account rules (Change Eligibility): this adapter reads the facts, the evaluator decides.
-        // The memberOf read is skipped when no group rule is configured.
-        var facts = _accountEligibility.NeedsGroupMembership
-            ? ReadUserGroups(session, userDn) is { } groups
-                ? AccountFacts.WithGroups(username, groups)
-                : AccountFacts.GroupLookupFailed(username)
-            : AccountFacts.WithGroups(username, Array.Empty<string>());
-        var accountCheck = _accountEligibility.Evaluate(facts);
+        // Account rules (Change Eligibility): this adapter supplies the facts, the evaluator decides.
+        // The evaluator runs the memberOf read only when a group rule is configured.
+        var accountCheck = _accountEligibility.Evaluate(
+            AccountFacts.ReadGroupsOnDemand(username, () => ReadUserGroups(session, userDn)));
         if (accountCheck is not null) return accountCheck;
 
         // STAB-004: defense-in-depth client-side check of domain minPwdAge against pwdLastSet.
@@ -257,7 +253,8 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
         {
             _logger.LogError(ex,
                 "memberOf lookup failed for {UserDn}. Group policy cannot be evaluated; " +
-                "Change Eligibility decides per AllowOnGroupCheckFailure.", userDn);
+                "Change Eligibility decides per AllowOnGroupCheckFailure. " +
+                "Verify the service account has read access to the user's memberOf attribute.", userDn);
             return null;
         }
     }
