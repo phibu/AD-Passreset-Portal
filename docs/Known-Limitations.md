@@ -22,7 +22,7 @@ This document lists known constraints and design trade-offs in PassReset. These 
 
 - **No passwordless authentication**: Users must know their current password to change it. If a user has forgotten their password entirely, they need helpdesk assistance.
 
-- **STAB-013 wire-vs-SIEM divergence**: In Production, the API collapses `InvalidCredentials` and `UserNotFound` error responses to `ApiErrorCode.Generic` (0) on the wire to resist account-enumeration. SIEM events retain the granular distinction (`MapErrorCodeToSiemEvent` is unchanged) so SOC operators can still triage the two failure modes from syslog alone. In Development/Test environments, specific codes are preserved for debugging (D-03).
+- **STAB-013 wire-vs-SIEM divergence**: In Production, the API collapses `InvalidCredentials` and `UserNotFound` error responses to `ApiErrorCode.Generic` (0) on the wire to resist account-enumeration. SIEM events retain the granular distinction (one shared mapping, `SiemEventMapping.FromErrorCode`, used by both the Password Change and the Status Check) so SOC operators can still triage the two failure modes from syslog alone. In Development/Test environments, specific codes are preserved for debugging (D-03).
 
 ## Password Policy
 
