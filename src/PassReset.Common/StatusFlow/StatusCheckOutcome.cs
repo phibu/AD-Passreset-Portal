@@ -20,12 +20,15 @@ public sealed record StatusCheckOutcome(
     ApiErrorItem? Error,
     PasswordStatus? Status)
 {
+    /// <summary>The user authenticated; carries the resolved <paramref name="status"/>.</summary>
     public static StatusCheckOutcome Success(PasswordStatus status) =>
         new(StatusCheckDisposition.Ok, null, status);
 
+    /// <summary>The reCAPTCHA gate rejected the request.</summary>
     public static StatusCheckOutcome Captcha(ApiErrorItem error) =>
         new(StatusCheckDisposition.CaptchaRejected, error, null);
 
+    /// <summary>The authenticating bind failed; <paramref name="error"/> is already redacted.</summary>
     public static StatusCheckOutcome Failed(ApiErrorItem error) =>
         new(StatusCheckDisposition.CheckFailed, error, null);
 }

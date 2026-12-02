@@ -246,6 +246,9 @@ public sealed class PasswordController : ControllerBase
 
         var outcome = await _statusFlow.HandleAsync(request, new RequestContext(clientIp, traceId));
 
+        if (outcome.Disposition == StatusCheckDisposition.CaptchaRejected)
+            return BadRequest(ApiResult.InvalidCaptcha());   // pre-flow wire shape (payload "Invalid Recaptcha")
+
         if (outcome.Disposition != StatusCheckDisposition.Ok)
         {
             var result = new ApiResult();

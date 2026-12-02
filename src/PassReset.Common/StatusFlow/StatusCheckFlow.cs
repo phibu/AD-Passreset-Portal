@@ -19,6 +19,7 @@ public sealed class StatusCheckFlow(
     private readonly IErrorRedactor _redactor = redactor;
     private readonly IRecaptchaGateSettings _settings = settings;
 
+    /// <inheritdoc />
     public async Task<StatusCheckOutcome> HandleAsync(StatusCheckRequest request, RequestContext context)
     {
         if (_settings.RecaptchaEnabled &&

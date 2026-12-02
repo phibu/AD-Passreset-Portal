@@ -56,6 +56,19 @@ public class StatusCheckFlowTests
     }
 
     [Fact]
+    public async Task RecaptchaDisabled_SkipsVerifier()
+    {
+        var (flow, reader, recaptcha, _) = Build(new TestGateSettings { RecaptchaEnabled = false });
+        reader.GetUserPasswordStatusAsync(default!, default!).ReturnsForAnyArgs(
+            new PasswordStatus(true, null, null, true, ExpirySource.Resolved, null));
+
+        var outcome = await flow.HandleAsync(Req(), Ctx());
+
+        Assert.Equal(StatusCheckDisposition.Ok, outcome.Disposition);
+        await recaptcha.DidNotReceiveWithAnyArgs().VerifyAsync(default!, default!, default!);
+    }
+
+    [Fact]
     public async Task Authenticated_ReturnsOk_WithStatus_AndEmitsStatusChecked()
     {
         var (flow, reader, _, siem) = Build(new TestGateSettings());

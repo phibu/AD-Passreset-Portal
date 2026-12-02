@@ -391,4 +391,30 @@ public class RateLimitAndRecaptchaTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
+
+    /// <summary>
+    /// #121 guard: the Status Check captcha rejection keeps its pre-flow wire shape —
+    /// <c>ApiResult.InvalidCaptcha()</c>, i.e. payload "Invalid Recaptcha" plus the
+    /// InvalidCaptcha error item.
+    /// </summary>
+    [Fact]
+    public async Task Status_RecaptchaRejected_ReturnsInvalidCaptchaResult()
+    {
+        using var factory = new StubbedRecaptchaFactory(false);
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+        });
+
+        var response = await client.PostAsJsonAsync("/api/password/status",
+            new { username = "alice", currentPassword = "OldPass1!", recaptcha = "any-token" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var doc = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var root = doc.RootElement;
+        var payload = root.EnumerateObject().Single(p => p.Name.Equals("payload", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("Invalid Recaptcha", payload.Value.GetString());
+        var result = await ReadResultAsync(response);
+        Assert.Contains(result!.Errors, e => e.ErrorCode == ApiErrorCode.InvalidCaptcha);
+    }
 }
