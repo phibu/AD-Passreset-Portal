@@ -408,8 +408,8 @@ Controls the UI and frontend behaviour.
   "ChangePasswordForm": {
     "HelpText": "If you are having trouble with this tool, please contact IT Support.",
     "UsernameLabel": "Username",
-    "UsernameHelpblock": "Your organisation email address",
-    "UsernameDefaultDomainHelperBlock": "Your organisation username",
+    "UsernameHelpblock": "",
+    "UsernameDefaultDomainHelperBlock": "",
     "CurrentPasswordLabel": "Current Password",
     "CurrentPasswordHelpblock": "",
     "NewPasswordLabel": "New Password",
@@ -480,12 +480,16 @@ Controls the UI and frontend behaviour.
 
 All strings are optional — defaults are built into the React app. Override any key to localise or customise the form.
 
+Username helper text: configured text always wins. When the field for the active mode is empty,
+the form shows a hint generated from `AllowedUsernameAttributes` (for example *Enter your username (e.g. jdoe)*).
+The templates ship these fields empty, so the generated hint is the default.
+
 | Key | Description |
 |-----|-------------|
 | `HelpText` | Paragraph shown above the form. |
 | `UsernameLabel` | Label for the username field. |
-| `UsernameHelpblock` | Helper text shown below the username field when `UseEmail` is `true`. |
-| `UsernameDefaultDomainHelperBlock` | Helper text shown when `samaccountname` is the accepted attribute. |
+| `UsernameHelpblock` | Helper text shown below the username field when `UseEmail` is `true`. Also used when `UseEmail` is `false` and `UsernameDefaultDomainHelperBlock` is not set. Leave empty to show the auto-generated hint. |
+| `UsernameDefaultDomainHelperBlock` | Helper text shown below the username field when `UseEmail` is `false`. Leave empty to show the auto-generated hint. |
 | `CurrentPasswordLabel` | Label for the current-password field. |
 | `NewPasswordLabel` | Label for the new-password field. |
 | `NewPasswordHelpblock` | Helper text below the new-password field. |

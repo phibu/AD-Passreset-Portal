@@ -38,8 +38,33 @@ describe('mapApiErrors', () => {
     expect(mapApiErrors([{ errorCode: ApiErrorCode.PwnedPassword }], {}).general).toMatch(/publicly known/i);
   });
 
-  it('falls back to the generic message for an unmapped code', () => {
-    expect(mapApiErrors([{ errorCode: ApiErrorCode.BannedWord }], {}).general).toMatch(/unexpected error/i);
+  it('falls back to the unexpected-error message for an unmapped code', () => {
+    expect(mapApiErrors([{ errorCode: 999 }], {}).general).toMatch(/unexpected error/i);
+  });
+
+  it('maps a production-redacted Generic error to a specific message that does not reveal whether the user exists', () => {
+    const msg = mapApiErrors([{ errorCode: ApiErrorCode.Generic }], {}).general;
+    expect(msg).toBe(
+      'Your password could not be changed. Check your username and current password, and that the new password meets the policy.',
+    );
+  });
+
+  it('maps BannedWord to a disallowed-word message', () => {
+    expect(mapApiErrors([{ errorCode: ApiErrorCode.BannedWord }], {}).general).toBe(
+      'The new password contains a word that is not allowed. Please choose another.',
+    );
+  });
+
+  it('maps LocallyKnownPwned to the configured pwned-password message when set', () => {
+    expect(
+      mapApiErrors([{ errorCode: ApiErrorCode.LocallyKnownPwned }], { errorPwnedPassword: 'Custom pwned.' }).general,
+    ).toBe('Custom pwned.');
+  });
+
+  it('maps LocallyKnownPwned to a default known-password message when none is configured', () => {
+    expect(mapApiErrors([{ errorCode: ApiErrorCode.LocallyKnownPwned }], {}).general).toBe(
+      'This password is publicly known. Please choose another.',
+    );
   });
 
   it('lets the last error per field win', () => {

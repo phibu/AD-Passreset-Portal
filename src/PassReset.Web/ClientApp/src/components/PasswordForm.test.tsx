@@ -250,4 +250,35 @@ describe('PasswordForm', () => {
 
     expect(await screen.findByText(/too similar/i)).toBeInTheDocument();
   });
+
+  describe('username helper text', () => {
+    it('shows the configured helper text over the generated hint in email mode', () => {
+      renderForm({
+        useEmail: true,
+        allowedUsernameAttributes: ['mail'],
+        changePasswordForm: { usernameHelpblock: 'Use your Contoso email' },
+      });
+      expect(screen.getByText('Use your Contoso email')).toBeInTheDocument();
+      expect(screen.queryByText('Enter your email address')).not.toBeInTheDocument();
+    });
+
+    it('shows the configured default-domain helper text over the generated hint in username mode', () => {
+      renderForm({
+        useEmail: false,
+        allowedUsernameAttributes: ['samaccountname'],
+        changePasswordForm: { usernameDefaultDomainHelperBlock: 'Use your CORP logon name' },
+      });
+      expect(screen.getByText('Use your CORP logon name')).toBeInTheDocument();
+      expect(screen.queryByText('Enter your username (e.g. jdoe)')).not.toBeInTheDocument();
+    });
+
+    it('shows the generated hint when the configured helper fields are empty', () => {
+      renderForm({
+        useEmail: false,
+        allowedUsernameAttributes: ['samaccountname'],
+        changePasswordForm: { usernameHelpblock: '', usernameDefaultDomainHelperBlock: '' },
+      });
+      expect(screen.getByText('Enter your username (e.g. jdoe)')).toBeInTheDocument();
+    });
+  });
 });
