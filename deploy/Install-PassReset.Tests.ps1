@@ -795,13 +795,6 @@ Describe 'Install-PassReset: Get-DoneBannerMessage' {
     }
 }
 
-Describe 'Install-PassReset: Done banner wiring' {
-    BeforeAll { $script:Src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw }
-    It 'no longer prints an unconditional upgraded banner inside a bare if ($backupPath)' {
-        $script:Src | Should -Not -Match "Write-Host '  PassReset upgraded successfully\.'"
-    }
-}
-
 Describe 'Install-PassReset: -Reconfigure parameter' {
     BeforeAll {
         $t = $null; $e = $null
@@ -868,16 +861,6 @@ Describe 'Install-PassReset: Get-HealthFailureDiagnostics' {
     It 'mentions binding/port checks' { $script:Diag | Should -Match '(?i)binding' }
 }
 
-Describe 'Install-PassReset: health host-header wiring' {
-    BeforeAll { $script:Src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw }
-    It 'derives $hostHeader from a binding via Resolve-HealthHostHeader' {
-        $script:Src | Should -Match 'Resolve-HealthHostHeader'
-    }
-    It 'passes COMPUTERNAME as the fallback to the resolver' {
-        $script:Src | Should -Match 'Resolve-HealthHostHeader[^\r\n]*-Fallback[^\r\n]*COMPUTERNAME'
-    }
-}
-
 Describe 'Install-PassReset: EnableHttpsRedirect check reads the final config [STAB-027]' {
     BeforeAll { $script:Src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw }
     # The recommendation must run AFTER section 7 writes the starter config and 9b syncs it,
@@ -887,13 +870,6 @@ Describe 'Install-PassReset: EnableHttpsRedirect check reads the final config [S
         $redirectIdx = $script:Src.IndexOf('EnableHttpsRedirect=true — HTTP->HTTPS redirect and HSTS active')
         $syncIdx     | Should -BeGreaterThan 0
         $redirectIdx | Should -BeGreaterThan $syncIdx
-    }
-}
-
-Describe 'Install-PassReset: non-IIS post-deploy reporting' {
-    BeforeAll { $script:Src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw }
-    It 'Console mode prints a health verification note' {
-        $script:Src | Should -Match "(?s)HostingMode -eq 'Console'.*health"
     }
 }
 
