@@ -673,24 +673,160 @@ function Sync-AppSettingsAgainstSchema {
     }
 }
 
-# ─── Config sync mode resolution (STAB-010 / #24) ─────────────────────────────
-# Resolves the effective config-sync mode for ALL hosting modes (IIS, Service,
-# Console). Extracted from the inline $siteExists-keyed block so Service/Console
-# upgrades resolve correctly instead of always skipping the sync. Pure function:
-# no side effects beyond the interactive prompt, so it is unit-testable.
+# ─── Install Plan (#125) ──────────────────────────────────────────────────────
+# The main flow's decisions live in one pure resolver: installer parameters plus the
+# detected machine state go in, the Install Plan comes out. The main flow detects
+# state, calls Resolve-InstallPlan, and acts on the plan; it does not decide inline.
 
-function Resolve-ConfigSyncMode {
+function Resolve-InstallPlan {
+    <#
+    .SYNOPSIS
+    Pure Install Plan resolver: no I/O, no prompts, same input -> same plan.
+
+    .DESCRIPTION
+    Decides hosting mode, fresh install vs upgrade / reconfigure / downgrade, config
+    sync mode, the site's HTTP port (and what to do about a port-80 conflict), and
+    which certificate backs HTTPS plus what happens to the HTTP binding.
+
+    A decision that needs the operator comes back pending, and the main flow asks at
+    the point it always asked:
+      HostingMode = $null       -> prompt, offering HostingModeDefault
+      ConfigSyncMode = 'Prompt' -> Read-ConfigSyncChoice
+      HttpPortConflict = 'Prompt' -> stop the conflicting sites / alternate port / abort
+
+    The main flow resolves early with only DefaultSiteExists (hosting mode and the
+    Service-mode certificate run before the admin check, and reading IIS config needs
+    admin), then again with the full state from Get-InstallMachineState. A State key
+    that is absent counts as not detected (false / $null).
+
+    Parameters keys: HostingMode, Force, Reconfigure, ConfigSync, HttpPort,
+      CertThumbprint, PfxPath, AllowSelfSignedCertificate.
+    State keys: DefaultSiteExists (site 'PassReset'), SiteExists, PoolExists,
+      LiveConfigExists, CurrentVersion, IncomingVersion, InputRedirected,
+      Port80ConflictSites, AlternateHttpPort.
+    #>
     [CmdletBinding()]
+    [OutputType([pscustomobject])]
     param(
-        [string] $Requested,
-        [bool]   $Force,
-        [bool]   $IsUpgrade,
-        [bool]   $Interactive
+        [Parameter(Mandatory)] [hashtable] $Parameters,
+        [Parameter(Mandatory)] [hashtable] $State
     )
-    if ($Requested) { return $Requested }
-    if ($Force)     { return 'Merge' }
-    if (-not $IsUpgrade) { return 'None' }          # fresh install: template copied verbatim
-    if (-not $Interactive) { return 'Merge' }       # unattended upgrade (Service/Console/CI): safe additive
+
+    $force = [bool]$Parameters['Force']
+
+    # ── Hosting mode: explicit, else the operator picks (IIS offered when a PassReset site exists).
+    $hostingMode        = if ($Parameters['HostingMode']) { [string]$Parameters['HostingMode'] } else { $null }
+    $hostingModeDefault = if ($State['DefaultSiteExists']) { 'IIS' } else { $null }
+
+    # ── Fresh install vs upgrade (STAB-002). Only an existing site makes an upgrade,
+    # reconfigure or downgrade; -Reconfigure is ignored on a fresh install so the file
+    # mirror still runs.
+    $siteExists    = [bool]$State['SiteExists']
+    $isReconfigure = $false
+    $isDowngrade   = $false
+    if ($siteExists) {
+        if ($Parameters['Reconfigure']) { $isReconfigure = $true }
+        $parsedCurrent  = $null
+        $parsedIncoming = $null
+        if ([version]::TryParse([string]$State['CurrentVersion'],  [ref]$parsedCurrent) -and
+            [version]::TryParse([string]$State['IncomingVersion'], [ref]$parsedIncoming)) {
+            if     ($parsedIncoming -lt $parsedCurrent) { $isDowngrade   = $true }
+            elseif ($parsedIncoming -eq $parsedCurrent) { $isReconfigure = $true }
+        }
+    }
+    $installKind = if (-not $siteExists) { 'Fresh' }
+                   elseif ($isDowngrade)  { 'Downgrade' }
+                   elseif ($isReconfigure) { 'Reconfigure' }
+                   else { 'Upgrade' }
+
+    # ── Config sync mode (STAB-010/011, #24). An existing IIS site OR a live
+    # appsettings.Production.json means upgrade, so Service/Console upgrades sync too.
+    $isUpgrade   = $siteExists -or [bool]$State['LiveConfigExists']
+    $interactive = -not $force -and -not [bool]$State['InputRedirected']
+    $configSync  = if ($Parameters['ConfigSync']) { [string]$Parameters['ConfigSync'] }
+                   elseif ($force)             { 'Merge' }
+                   elseif (-not $isUpgrade)    { 'None' }    # fresh install: template copied verbatim
+                   elseif (-not $interactive)  { 'Merge' }   # unattended upgrade (Service/Console/CI): safe additive
+                   else                        { 'Prompt' }
+
+    # ── HTTP port (STAB-001). -HttpPort 0 means HTTPS-only, but the site is still
+    # created on :80 first. Port 80 is checked on a fresh install only (an upgrade keeps
+    # its binding); -Force never stops a foreign site (D-02), it takes the alternate port.
+    $httpPortParam = if ($null -ne $Parameters['HttpPort']) { [int]$Parameters['HttpPort'] } else { 80 }
+    $httpPort      = if ($httpPortParam -gt 0) { $httpPortParam } else { 80 }
+    $conflictSites = @(if ($State['Port80ConflictSites']) { $State['Port80ConflictSites'] | Sort-Object -Unique })
+    $portConflict  = if ($siteExists -or $httpPort -ne 80) { 'NotChecked' }
+                     elseif ($conflictSites.Count -eq 0)   { 'Free' }
+                     elseif ($force)                        { 'UseAlternate' }
+                     else                                   { 'Prompt' }
+
+    # ── Certificate. IIS and Service fall back to a self-signed cert unless
+    # -AllowSelfSignedCertificate:$false; only Service takes a PFX; Console never
+    # generates one. UseHttps = a thumbprint will be in hand.
+    $thumbprint = [string]$Parameters['CertThumbprint']
+    $pfxPath    = [string]$Parameters['PfxPath']
+    $allowSelf  = [bool]$Parameters['AllowSelfSignedCertificate']
+    $certError  = $null
+    $certificate = switch ($hostingMode) {
+        'Service' {
+            if ($thumbprint -and $pfxPath) {
+                $certError = 'Specify either -CertThumbprint or -PfxPath, not both.'
+                'None'
+            }
+            elseif ($thumbprint) { 'Thumbprint' }
+            elseif ($pfxPath)    { 'Pfx' }
+            elseif ($allowSelf)  { 'SelfSigned' }
+            else {
+                $certError = "Service mode requires -CertThumbprint or -PfxPath (self-signed fallback disabled by -AllowSelfSignedCertificate:`$false)."
+                'None'
+            }
+        }
+        'IIS' {
+            if     ($thumbprint)                  { 'Thumbprint' }
+            elseif (-not $pfxPath -and $allowSelf) { 'SelfSigned' }
+            else                                   { 'None' }
+        }
+        default {
+            if ($thumbprint) { 'Thumbprint' } else { 'None' }
+        }
+    }
+    $useHttps    = $certificate -in @('Thumbprint', 'SelfSigned')
+    # HTTP binding once HTTPS is bound: kept for the HTTP->HTTPS redirect, or removed
+    # entirely when the operator passed -HttpPort 0 (HTTPS-only).
+    $httpBinding = if (-not $useHttps)        { 'None' }
+                   elseif ($httpPortParam -le 0) { 'Remove' }
+                   else                       { 'Ensure' }
+
+    return [pscustomobject]@{
+        HostingMode         = $hostingMode
+        HostingModeDefault  = $hostingModeDefault
+        InstallKind         = $installKind
+        ExistingSite        = $siteExists
+        ExistingPool        = [bool]$State['PoolExists']
+        IsReconfigure       = $isReconfigure
+        IsDowngrade         = $isDowngrade
+        ConfirmUpgrade      = $siteExists -and -not $force
+        Backup              = $siteExists
+        MirrorFiles         = -not $isReconfigure
+        ValidateLiveConfig  = $siteExists -and [bool]$State['LiveConfigExists']
+        ConfigSyncMode      = $configSync
+        HttpPort            = $httpPort
+        HttpPortConflict    = $portConflict
+        Port80ConflictSites = $conflictSites
+        AlternateHttpPort   = $State['AlternateHttpPort']
+        Certificate         = $certificate
+        CertificateError    = $certError
+        UseHttps            = $useHttps
+        HttpBinding         = $httpBinding
+    }
+}
+
+function Read-ConfigSyncChoice {
+    <# Interactive half of config-sync resolution: asked when the Install Plan's
+       ConfigSyncMode is 'Prompt' (interactive upgrade without -ConfigSync). #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
     $reply = Read-Host '  Config sync: [M]erge additions / [R]eview each / [D]ry-run diff / [S]kip? [M]'
     switch -Regex ($reply) {
         '^[Rr]' { 'Review' }
@@ -698,6 +834,70 @@ function Resolve-ConfigSyncMode {
         '^[Ss]' { 'None' }
         default { 'Merge' }
     }
+}
+
+function Get-InstallMachineState {
+    <#
+    .SYNOPSIS
+    Detects what Resolve-InstallPlan needs from this machine. Read-only.
+
+    .DESCRIPTION
+    Reads IIS (existing site / pool, sites holding port 80), the deployed and incoming
+    PassReset.Web.exe versions, the live appsettings.Production.json, and whether
+    stdin is redirected. Reading IIS config needs admin, so call it after the admin
+    check. The port-80 scan runs in IIS mode only; the 8080-8090 alternate-port scan
+    only when port 80 is taken.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [Parameter(Mandatory)] [string] $SiteName,
+        [Parameter(Mandatory)] [string] $AppPoolName,
+        [Parameter(Mandatory)] [string] $PhysicalPath,
+        [Parameter(Mandatory)] [string] $WebExe,
+        [Parameter(Mandatory)] [string] $HostingMode
+    )
+
+    $deployedExe = Join-Path $PhysicalPath 'PassReset.Web.exe'
+    $state = @{
+        PoolExists          = Test-IisAppPoolExists -Name $AppPoolName
+        SiteExists          = Test-IisSiteExists    -Name $SiteName
+        LiveConfigExists    = Test-Path (Join-Path $PhysicalPath 'appsettings.Production.json')
+        CurrentVersion      = if (Test-Path $deployedExe) { (Get-Item $deployedExe).VersionInfo.FileVersion -replace '\.0$' } else { 'unknown' }
+        IncomingVersion     = if (Test-Path $WebExe) { (Get-Item $WebExe).VersionInfo.FileVersion -replace '\.0$' } else { $null }
+        InputRedirected     = [System.Console]::IsInputRedirected
+        Port80ConflictSites = @()
+        AlternateHttpPort   = $null
+    }
+
+    if ($HostingMode -eq 'IIS' -and $script:IISAvailable) {
+        # STAB-023: enumerate all sites' live bindings via ServerManager. .Protocol and
+        # .BindingInformation are real .NET properties (no WinPSCompat deserialization).
+        $conflictSites = @()
+        $smScan = Get-PassResetServerManager
+        try {
+            foreach ($scanSite in $smScan.Sites) {
+                if ($scanSite.Name -eq $SiteName) { continue }
+                foreach ($b in $scanSite.Bindings) {
+                    if ($b.Protocol -eq 'http' -and $b.BindingInformation -match ':80:') {
+                        $conflictSites += $scanSite.Name
+                        break
+                    }
+                }
+            }
+        } finally { $smScan.Dispose() }
+        $state.Port80ConflictSites = $conflictSites
+
+        if ($conflictSites.Count -gt 0) {
+            foreach ($p in 8080..8090) {
+                if (-not (Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue)) {
+                    $state.AlternateHttpPort = $p; break
+                }
+            }
+        }
+    }
+
+    return $state
 }
 
 # ─── Schema Drift Check (plan 08-06 / STAB-012) ───────────────────────────────
@@ -1098,11 +1298,31 @@ if (-not $script:IISAvailable) {
     Write-Warn "IIS management assembly not loaded — IIS-related checks (existing site detection, IIS-owned port bindings) will be skipped."
 }
 
+# ─── Install Plan inputs (#125) ──────────────────────────────────────────────
+# The installer parameters the Install Plan decides from. Kept as passed (e.g. an
+# auto-generated self-signed thumbprint is NOT written back here) — the plan already
+# says where the certificate comes from.
+$planParameters = @{
+    HostingMode                = $HostingMode
+    Force                      = [bool]$Force
+    Reconfigure                = [bool]$Reconfigure
+    ConfigSync                 = $ConfigSync
+    HttpPort                   = $HttpPort
+    CertThumbprint             = $CertThumbprint
+    PfxPath                    = $PfxPath
+    AllowSelfSignedCertificate = [bool]$AllowSelfSignedCertificate
+}
+$machineState = @{}
+
 # ─── Resolve hosting mode (prompt on fresh install, default on upgrade) ────
 if (-not $HostingMode) {
-    $existingSite = Test-IisSiteExists -Name 'PassReset'
-    $default = if ($existingSite) { 'IIS' } else { $null }
-    $HostingMode = Get-HostingModeInteractive -Default $default
+    $machineState.DefaultSiteExists = Test-IisSiteExists -Name 'PassReset'
+}
+$plan = Resolve-InstallPlan -Parameters $planParameters -State $machineState
+if (-not $plan.HostingMode) {
+    $HostingMode = Get-HostingModeInteractive -Default $plan.HostingModeDefault
+    $planParameters.HostingMode = $HostingMode
+    $plan = Resolve-InstallPlan -Parameters $planParameters -State $machineState
 }
 Write-Host "Hosting mode: $HostingMode" -ForegroundColor Cyan
 
@@ -1122,16 +1342,12 @@ Underlying error: $($script:IISLoadError)
 }
 
 if ($HostingMode -eq 'Service') {
-    if ($CertThumbprint -and $PfxPath) {
-        throw "Specify either -CertThumbprint or -PfxPath, not both."
+    if ($plan.CertificateError) {
+        throw $plan.CertificateError
     }
-    if (-not $CertThumbprint -and -not $PfxPath) {
-        if ($AllowSelfSignedCertificate) {
-            Write-Step 'No HTTPS cert supplied; generating self-signed cert for lab/intranet use'
-            $CertThumbprint = Get-OrCreateSelfSignedCertificate
-        } else {
-            throw "Service mode requires -CertThumbprint or -PfxPath (self-signed fallback disabled by -AllowSelfSignedCertificate:`$false)."
-        }
+    if ($plan.Certificate -eq 'SelfSigned') {
+        Write-Step 'No HTTPS cert supplied; generating self-signed cert for lab/intranet use'
+        $CertThumbprint = Get-OrCreateSelfSignedCertificate
     }
 }
 
@@ -1334,60 +1550,36 @@ if (-not (Test-Path $brandPath)) {
     Write-Ok "Preserving existing brand directory $brandPath"
 }
 
-# Stop the site/pool before copying so locked files are released.
-# The IIS management assembly is loaded earlier by Initialize-IIS.
-# This block runs mode-agnostically (upgrade detection needs $siteExists for all modes).
-# The Test-Iis* helpers short-circuit to $false when IIS is unavailable.
-$poolExists = Test-IisAppPoolExists -Name $AppPoolName
-$siteExists = Test-IisSiteExists    -Name $SiteName
+# ─── Detect machine state, resolve the Install Plan (#125) ────────────────────
+# The IIS management assembly is loaded earlier by Initialize-IIS. Detection runs
+# mode-agnostically (upgrade detection needs the existing site for all modes); the
+# Test-Iis* helpers short-circuit to $false when IIS is unavailable.
+$detectedState = Get-InstallMachineState -SiteName $SiteName -AppPoolName $AppPoolName `
+    -PhysicalPath $PhysicalPath -WebExe $webExe -HostingMode $HostingMode
+foreach ($key in $detectedState.Keys) { $machineState[$key] = $detectedState[$key] }
+$plan = Resolve-InstallPlan -Parameters $planParameters -State $machineState
 
 # ─── Upgrade detection ────────────────────────────────────────────────────────
 
-# Initialize flags outside the $siteExists gate so Set-StrictMode does not fault
-# on fresh-install paths that never enter the block.
-$isDowngrade   = $false
-$isReconfigure = $false
-
-if ($siteExists) {
-    # STAB-002: an explicit -Reconfigure forces reconfigure mode on an existing install
-    # (e.g. to re-apply config after editing), even when the incoming version differs.
-    # Only meaningful when a deployment already exists — a fresh install ignores it so
-    # the file mirror still runs.
-    if ($Reconfigure) { $isReconfigure = $true }
-
-    $deployedExe     = Join-Path $PhysicalPath 'PassReset.Web.exe'
-    $currentVersion  = if (Test-Path $deployedExe) {
-                           (Get-Item $deployedExe).VersionInfo.FileVersion -replace '\.0$'
-                       } else { 'unknown' }
-    $incomingVersion = (Get-Item $webExe).VersionInfo.FileVersion -replace '\.0$'
-
-    # Detect downgrade, reconfigure (same version), or upgrade via semantic version comparison.
-    # (Flags already initialized above to false so strict-mode on fresh installs is happy.)
-    $parsedCurrent  = $null
-    $parsedIncoming = $null
-    if ([version]::TryParse($currentVersion, [ref]$parsedCurrent) -and
-        [version]::TryParse($incomingVersion, [ref]$parsedIncoming)) {
-        if     ($parsedIncoming -lt $parsedCurrent) { $isDowngrade   = $true }
-        elseif ($parsedIncoming -eq $parsedCurrent) { $isReconfigure = $true }
-    }
-
+if ($plan.ExistingSite) {
+    # STAB-002: the plan decides upgrade / reconfigure / downgrade (Resolve-InstallPlan).
     Write-Host ''
     Write-Host '  [!!] Existing PassReset installation detected.' -ForegroundColor Yellow
-    Write-Host "       Installed : v$currentVersion"              -ForegroundColor Yellow
-    Write-Host "       Incoming  : v$incomingVersion"             -ForegroundColor Yellow
-    if ($isDowngrade) {
+    Write-Host "       Installed : v$($machineState.CurrentVersion)"  -ForegroundColor Yellow
+    Write-Host "       Incoming  : v$($machineState.IncomingVersion)" -ForegroundColor Yellow
+    if ($plan.IsDowngrade) {
         Write-Host '       WARNING   : Incoming version is OLDER than installed (downgrade).' -ForegroundColor Red
         Write-Host '                   Config schema or data migrations may not reverse cleanly.' -ForegroundColor Red
-    } elseif ($isReconfigure) {
+    } elseif ($plan.IsReconfigure) {
         Write-Host '       NOTE      : Incoming version is the SAME as installed — this will RE-CONFIGURE, not upgrade.' -ForegroundColor Yellow
         Write-Host '                   File mirror will be skipped; app-pool / binding / config logic still re-runs.' -ForegroundColor Yellow
     }
     Write-Host ''
 
-    if (-not $Force) {
-        $prompt = if ($isDowngrade) {
+    if ($plan.ConfirmUpgrade) {
+        $prompt = if ($plan.IsDowngrade) {
             '  Continue with DOWNGRADE? [Y/N]'
-        } elseif ($isReconfigure) {
+        } elseif ($plan.IsReconfigure) {
             '  Re-configure existing installation? [Y/N]'
         } else {
             '  Continue with upgrade? [Y/N]'
@@ -1398,9 +1590,9 @@ if ($siteExists) {
             exit 0
         }
     } else {
-        if ($isDowngrade) {
+        if ($plan.IsDowngrade) {
             Write-Warn '-Force specified - proceeding with downgrade despite version regression'
-        } elseif ($isReconfigure) {
+        } elseif ($plan.IsReconfigure) {
             Write-Ok '-Force specified - re-configuring without file mirror'
         } else {
             Write-Ok '-Force specified - skipping upgrade confirmation'
@@ -1408,17 +1600,18 @@ if ($siteExists) {
     }
 }
 
-if ($poolExists -or $siteExists) {
+# Stop the site/pool before copying so locked files are released.
+if ($plan.ExistingPool -or $plan.ExistingSite) {
     $sm = Get-PassResetServerManager
     try {
-        if ($poolExists) {
+        if ($plan.ExistingPool) {
             $pool = $sm.ApplicationPools[$AppPoolName]
             if ($null -ne $pool -and $pool.State -eq [Microsoft.Web.Administration.ObjectState]::Started) {
                 try { $pool.Stop() | Out-Null; Write-Ok "Stopped app pool $AppPoolName" }
                 catch { Write-Warn "Could not stop app pool ${AppPoolName}: $($_.Exception.Message)" }
             }
         }
-        if ($siteExists) {
+        if ($plan.ExistingSite) {
             $site = $sm.Sites[$SiteName]
             if ($null -ne $site -and $site.State -eq [Microsoft.Web.Administration.ObjectState]::Started) {
                 try { $site.Stop() | Out-Null; Write-Ok "Stopped site $SiteName" }
@@ -1430,7 +1623,7 @@ if ($poolExists -or $siteExists) {
 
 # Back up the current deployment before overwriting (upgrade only)
 $backupPath = $null
-if ($siteExists) {
+if ($plan.Backup) {
     $backupPath = "${PhysicalPath}_backup_$(Get-Date -Format 'yyyyMMdd-HHmm')"
     Write-Step "Backing up current installation to $backupPath"
     Copy-Item -Path $PhysicalPath -Destination $backupPath -Recurse -Force
@@ -1459,7 +1652,7 @@ if ($siteExists) {
 # STAB-002: reconfigure mode (incoming version == installed) skips the mirror so
 # the operator's existing publish folder is preserved; app-pool / binding / config
 # logic below still re-runs.
-if (-not $isReconfigure) {
+if ($plan.MirrorFiles) {
     robocopy $PublishFolder $PhysicalPath /MIR /NFL /NDL /NJH /NJS /R:3 /W:5 `
         /XF 'appsettings.Production.json' 'appsettings.Local.json' `
         /XD 'logs' | Out-Null
@@ -1477,7 +1670,7 @@ if (-not $isReconfigure) {
 # STAB-009 install-time half; the runtime half is enforced at startup (plan 08-03).
 $prodConfig = Join-Path $PhysicalPath 'appsettings.Production.json'
 
-if ($siteExists -and (Test-Path $prodConfig)) {
+if ($plan.ValidateLiveConfig) {
     Write-Step 'Validating appsettings.Production.json against schema (pre-flight)'
 
     $schemaFile = Join-Path $PhysicalPath 'appsettings.schema.json'
@@ -1510,15 +1703,10 @@ if ($siteExists -and (Test-Path $prodConfig)) {
 # plan 08-05 and the drift-check rewrite in plan 08-06.
 
 Write-Step 'Resolving config sync mode'
-# Upgrade detection works across all hosting modes (#24 / STAB-010): an existing
-# IIS site OR a live appsettings.Production.json already in the target folder
-# => upgrade. Keying off $siteExists alone meant Service/Console upgrades always
-# fell through to the fresh-install branch and skipped the additive sync.
-$prodConfigForResolve = Join-Path $PhysicalPath 'appsettings.Production.json'
-$isUpgrade   = $siteExists -or (Test-Path $prodConfigForResolve)
-$interactive = -not $Force -and -not [System.Console]::IsInputRedirected
-$ConfigSync  = Resolve-ConfigSyncMode -Requested $ConfigSync -Force ([bool]$Force) `
-                   -IsUpgrade $isUpgrade -Interactive $interactive
+# The Install Plan decides for all hosting modes (#24 / STAB-010): an existing IIS
+# site OR a live appsettings.Production.json => upgrade. 'Prompt' = interactive
+# upgrade without -ConfigSync, so the operator chooses here.
+$ConfigSync = if ($plan.ConfigSyncMode -eq 'Prompt') { Read-ConfigSyncChoice } else { $plan.ConfigSyncMode }
 Write-Ok "Config sync mode: $ConfigSync"
 
 if ($HostingMode -eq 'IIS') {
@@ -1533,7 +1721,7 @@ Write-Step "Configuring app pool: $AppPoolName"
 # a real enum and .UserName a real string (no WinPSCompat deserialization). NEVER read .Password.
 $existingIdentityType = $null
 $existingIdentity     = $null
-if ($poolExists) {
+if ($plan.ExistingPool) {
     try {
         $smRead = Get-PassResetServerManager
         try {
@@ -1583,11 +1771,11 @@ try {
         $plainPassword = $null
         Write-Ok "App pool identity: $AppPoolIdentity (explicit override)"
     }
-    elseif ($poolExists -and $existingIdentityType -eq 'SpecificUser') {
+    elseif ($plan.ExistingPool -and $existingIdentityType -eq 'SpecificUser') {
         # Preserve existing service account on upgrade — DO NOT touch identityType, userName, or password.
         Write-Ok "App pool identity preserved: $existingIdentity (use -AppPoolIdentity to override)"
     }
-    elseif ($poolExists) {
+    elseif ($plan.ExistingPool) {
         # Existing built-in identity (ApplicationPoolIdentity / NetworkService / LocalService / LocalSystem) — leave untouched on upgrade.
         Write-Ok "App pool identity preserved: $existingIdentityType"
     }
@@ -1607,31 +1795,17 @@ finally {
 
 Write-Step "Configuring site: $SiteName"
 
-# STAB-001: detect port-80 conflict before creating the site (fresh install only;
-# on upgrade the existing binding is preserved).
-$selectedHttpPort = if ($HttpPort -gt 0) { $HttpPort } else { 80 }
-if (-not $siteExists -and $selectedHttpPort -eq 80) {
+# STAB-001: resolve port-80 conflicts before creating the site (fresh install only;
+# on upgrade the existing binding is preserved). The Install Plan carries the decision,
+# the sites holding port 80, and the first free alternate port (8080-8090).
+$selectedHttpPort = $plan.HttpPort
+if ($plan.HttpPortConflict -ne 'NotChecked') {
     Write-Step 'Checking port 80 availability'
-    # STAB-023: enumerate all sites' live bindings via ServerManager. .Protocol and
-    # .BindingInformation are real .NET properties (no WinPSCompat deserialization).
-    $conflictSites = @()
-    $smScan = Get-PassResetServerManager
-    try {
-        foreach ($scanSite in $smScan.Sites) {
-            if ($scanSite.Name -eq $SiteName) { continue }
-            foreach ($b in $scanSite.Bindings) {
-                if ($b.Protocol -eq 'http' -and $b.BindingInformation -match ':80:') {
-                    $conflictSites += $scanSite.Name
-                    break
-                }
-            }
-        }
-    } finally { $smScan.Dispose() }
-    $conflictSites = @($conflictSites | Sort-Object -Unique)
-    if ($conflictSites.Count -gt 0) {
+    $conflictSites = $plan.Port80ConflictSites
+    if ($plan.HttpPortConflict -ne 'Free') {
         Write-Warn "Port 80 is already bound by: $($conflictSites -join ', ')"
 
-        if (-not $Force) {
+        if ($plan.HttpPortConflict -eq 'Prompt') {
             Write-Host ''
             Write-Host '  Choose how to proceed:' -ForegroundColor Yellow
             Write-Host '    [1] Stop the conflicting site(s) and bind PassReset to port 80' -ForegroundColor Yellow
@@ -1654,12 +1828,7 @@ if (-not $siteExists -and $selectedHttpPort -eq 80) {
                     $selectedHttpPort = 80
                 }
                 '2' {
-                    $selectedHttpPort = $null
-                    foreach ($p in 8080..8090) {
-                        if (-not (Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue)) {
-                            $selectedHttpPort = $p; break
-                        }
-                    }
+                    $selectedHttpPort = $plan.AlternateHttpPort
                     if (-not $selectedHttpPort) {
                         Abort 'Ports 80 and 8080-8090 are all in use. Free a port and re-run.'
                     }
@@ -1670,13 +1839,8 @@ if (-not $siteExists -and $selectedHttpPort -eq 80) {
                 }
             }
         } else {
-            # -Force: never silently stop another site (D-02). Pick alternate port.
-            $selectedHttpPort = $null
-            foreach ($p in 8080..8090) {
-                if (-not (Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue)) {
-                    $selectedHttpPort = $p; break
-                }
-            }
+            # -Force: never silently stop another site (D-02). Use the alternate port.
+            $selectedHttpPort = $plan.AlternateHttpPort
             if (-not $selectedHttpPort) {
                 Abort '-Force: ports 80 and 8080-8090 all in use; aborting rather than stopping a foreign site.'
             }
@@ -1690,7 +1854,7 @@ if (-not $siteExists -and $selectedHttpPort -eq 80) {
 # STAB-023: create / upgrade the site via the live ServerManager object graph.
 $sm = Get-PassResetServerManager
 try {
-    if (-not $siteExists) {
+    if (-not $plan.ExistingSite) {
         # Create with an HTTP binding on the resolved port. Use the unambiguous
         # SiteCollection.Add(string name, string physicalPath, int port) overload — NOT a
         # 3-string form (which does not exist). Passing ("*:port:", physicalPath) made
@@ -1719,12 +1883,12 @@ finally {
 }
 
 # HTTPS binding
-if (-not $CertThumbprint -and -not $PfxPath -and $AllowSelfSignedCertificate) {
+if ($plan.Certificate -eq 'SelfSigned') {
     Write-Step 'No HTTPS cert supplied; generating self-signed cert for lab/intranet use'
     $CertThumbprint = Get-OrCreateSelfSignedCertificate
 }
 
-if ($CertThumbprint) {
+if ($plan.UseHttps) {
     $cert = Get-ChildItem Cert:\LocalMachine\My |
             Where-Object { $_.Thumbprint -eq $CertThumbprint } |
             Select-Object -First 1
@@ -1756,7 +1920,7 @@ if ($CertThumbprint) {
 }
 
 # HTTP binding — keep for HTTP→HTTPS redirect unless operator explicitly passes -HttpPort 0
-if ($CertThumbprint -and $HttpPort -le 0) {
+if ($plan.HttpBinding -eq 'Remove') {
     $sm = Get-PassResetServerManager
     try {
         $site = $sm.Sites[$SiteName]
@@ -1768,7 +1932,7 @@ if ($CertThumbprint -and $HttpPort -le 0) {
         }
     }
     finally { $sm.Dispose() }
-} elseif ($CertThumbprint) {
+} elseif ($plan.HttpBinding -eq 'Ensure') {
     # Ensure the HTTP binding exists on the site's *resolved* port so ASP.NET Core
     # UseHttpsRedirection() can receive and redirect plain-HTTP requests.
     # STAB-001: must be $selectedHttpPort (alternate port chosen on a port-80 conflict),
@@ -1815,12 +1979,12 @@ $httpsB = @($siteBindings | Where-Object { $_.Protocol -eq 'https' }) | Select-O
 $httpB  = @($siteBindings | Where-Object { $_.Protocol -eq 'http'  }) | Select-Object -First 1
 $httpsBindingInfo = if ($httpsB) { $httpsB.BindingInformation } else { $null }
 $httpBindingInfo  = if ($httpB)  { $httpB.BindingInformation }  else { $null }
-if ($CertThumbprint -and $httpsBindingInfo) {
+if ($plan.UseHttps -and $httpsBindingInfo) {
     $hostHeader = Resolve-HealthHostHeader -BindingInformation $httpsBindingInfo -Fallback $env:COMPUTERNAME
 } elseif ($httpBindingInfo) {
     $hostHeader = Resolve-HealthHostHeader -BindingInformation $httpBindingInfo -Fallback $env:COMPUTERNAME
 }
-if (-not $siteExists) {
+if (-not $plan.ExistingSite) {
     Write-Ok "PassReset reachable at http://${hostHeader}:${selectedHttpPort}/"
 } else {
     # WR-02: read the actual HTTP binding(s) from IIS — previous installs on
@@ -1837,7 +2001,7 @@ if (-not $siteExists) {
         Write-Ok 'PassReset upgrade complete — no HTTP binding present (HTTPS-only mode)'
     }
 }
-if ($CertThumbprint) {
+if ($plan.UseHttps) {
     Write-Ok "PassReset reachable at https://${hostHeader}:${HttpsPort}/ (HTTPS binding configured)"
 }
 
@@ -2134,7 +2298,7 @@ catch {
 # the aggregate health status is healthy. Retries 10x at 2s (~20s, matches AppPool
 # cold-start). Hard-fails with exit 1. Only -SkipHealthCheck (air-gapped) bypasses.
 if (-not $SkipHealthCheck) {
-    $baseUrl = if ($CertThumbprint -and $HttpsPort) {
+    $baseUrl = if ($plan.UseHttps -and $HttpsPort) {
         "https://${hostHeader}:${HttpsPort}"
     } else {
         "http://${hostHeader}:${selectedHttpPort}"
@@ -2206,7 +2370,7 @@ elseif ($HostingMode -eq 'Service') {
     # Service mode binds Kestrel HTTPS on IPAddress.Any:443 (Program.cs, gated on the
     # required cert), so $HttpsPort (default 443) is the listener port. There is no HTTP
     # listener in Service mode; the http branch is a defensive fallback only.
-    $svcBase = if ($CertThumbprint) { "https://${env:COMPUTERNAME}:${HttpsPort}" } else { "http://${env:COMPUTERNAME}:${selectedHttpPort}" }
+    $svcBase = if ($plan.UseHttps) { "https://${env:COMPUTERNAME}:${HttpsPort}" } else { "http://${env:COMPUTERNAME}:${selectedHttpPort}" }
     if (-not $SkipHealthCheck) {
         # STAB-028: health probe, not a cert-trust test — Invoke-PostDeployVerification skips
         # cert validation for HTTPS so a CN/SAN mismatch doesn't fail a healthy deploy.
@@ -2234,7 +2398,7 @@ elseif ($HostingMode -eq 'Console') {
 # Runs for IIS, Service, AND Console. Moved out of the IIS-only branch (#24) so
 # Service/Console upgrades actually sync; previously the resolved $ConfigSync was
 # never applied for those modes. $ConfigSync was resolved earlier
-# (Resolve-ConfigSyncMode). Paths are re-derived from $PhysicalPath rather than
+# (Install Plan, Resolve-InstallPlan). Paths are re-derived from $PhysicalPath rather than
 # relying on IIS-branch locals.
 #
 # 9b — Config sync (schema-driven additive merge — plan 08-05 / STAB-010):
@@ -2301,7 +2465,7 @@ if (Test-Path $prodConfig) {
 # Runs AFTER the starter config is written (section 7) and config-synced (9b), so the
 # read reflects the FINAL file. Previously this ran before section 7 and read $null on a
 # fresh install — warning even though the template sets EnableHttpsRedirect=true.
-if ($CertThumbprint) {
+if ($plan.UseHttps) {
     $redirectOn = $null
     if (Test-Path $prodConfig) {
         try {
@@ -2324,15 +2488,15 @@ if ($CertThumbprint) {
 
 Write-Host ''
 Write-Host '======================================================' -ForegroundColor Cyan
-$bannerMessage = Get-DoneBannerMessage -BackupPath $backupPath -IsReconfigure $isReconfigure
+$bannerMessage = Get-DoneBannerMessage -BackupPath $backupPath -IsReconfigure $plan.IsReconfigure
 Write-Host "  $bannerMessage" -ForegroundColor Green
-if ($backupPath -and -not $isReconfigure) {
+if ($backupPath -and -not $plan.IsReconfigure) {
     Write-Host ''
     Write-Host '  Backup of previous installation:' -ForegroundColor Yellow
     Write-Host "    $backupPath"                    -ForegroundColor Yellow
     Write-Host '  To roll back manually: stop the site, robocopy the backup'
     Write-Host '  folder back to $PhysicalPath, then start the site.'
-} elseif ($backupPath -and $isReconfigure) {
+} elseif ($backupPath -and $plan.IsReconfigure) {
     Write-Host ''
     Write-Host '  Reconfigure mode: files were not mirrored; existing deployment preserved.' -ForegroundColor Yellow
 }
@@ -2340,7 +2504,7 @@ Write-Host ''
 Write-Host '  Next steps:' -ForegroundColor Yellow
 Write-Host "  1. Edit $prodConfig"
 Write-Host '     - Set DefaultDomain, SmtpSettings, etc.'
-if (-not $CertThumbprint) {
+if (-not $plan.UseHttps) {
 Write-Host '  2. Add an HTTPS certificate binding in IIS Manager.'
 }
 if (-not $secretsSet) {

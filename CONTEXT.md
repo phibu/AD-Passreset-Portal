@@ -76,3 +76,9 @@ _Avoid_: error handler (it handles nothing; it maps)
 **Clipboard Generation** (frontend):
 The lifecycle around a generated password being copied to the clipboard and auto-cleared after a countdown. Owned by a dedicated hook that holds the countdown remaining, the lifecycle state (`idle | counting | cleared | cancelled`), the schedule handle, and the unmount cleanup — exposing `copyAndSchedule(pwd)` and `cancel()`. Its boundary is the *clipboard*, not password generation: choosing/filling the new password and toggling field visibility remain the component's job (it calls `copyAndSchedule` after filling the fields). Submitting a Change supersedes a pending clear, so the component calls `cancel()` on submit.
 _Avoid_: generate hook, useGenerate (names a wider flow than the hook owns)
+
+## Installer
+
+**Install Plan**:
+What `deploy/Install-PassReset.ps1` will do on this machine, decided before it changes anything: hosting mode (IIS / Service / Console), fresh install vs upgrade, reconfigure or downgrade (and so whether to back up, mirror files and ask for confirmation), config sync mode, the site's HTTP port and what to do about a port-80 conflict, and which certificate backs HTTPS plus whether the HTTP binding is kept or removed. One pure resolver (`Resolve-InstallPlan`) builds it from the installer parameters plus the detected machine state (existing site or pool, installed and incoming versions, live config, sites on port 80, a free alternate port, redirected input). It does no I/O and never prompts: a choice that needs the operator comes back pending (`HostingMode` empty, `ConfigSyncMode = 'Prompt'`, `HttpPortConflict = 'Prompt'`) and the main flow asks where it always asked. The main flow detects, resolves, then acts on the plan; it does not decide inline.
+_Avoid_: install options, install config, installer state (state is the input; the plan is the decision)

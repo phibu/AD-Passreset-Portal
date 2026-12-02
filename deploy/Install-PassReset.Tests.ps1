@@ -184,18 +184,261 @@ Describe 'Sync-AppSettingsAgainstSchema: per-file backup + sync log' {
     }
 }
 
-Describe 'Resolve-ConfigSyncMode: hosting-mode aware resolution' {
-    It 'returns Merge when -Force regardless of mode' {
-        Resolve-ConfigSyncMode -Requested '' -Force $true -IsUpgrade $false -Interactive $false | Should -Be 'Merge'
+Describe 'Resolve-InstallPlan (#125)' {
+    BeforeAll {
+        # Installer defaults, as the param block declares them.
+        function New-PlanInput([hashtable] $Override = @{}) {
+            $p = @{
+                HostingMode = 'IIS'; Force = $false; Reconfigure = $false; ConfigSync = ''
+                HttpPort = 80; CertThumbprint = ''; PfxPath = ''; AllowSelfSignedCertificate = $true
+            }
+            foreach ($k in $Override.Keys) { $p[$k] = $Override[$k] }
+            $p
+        }
+        # A fresh, interactive machine: nothing installed, nothing on port 80.
+        function New-PlanState([hashtable] $Override = @{}) {
+            $s = @{
+                DefaultSiteExists = $false; SiteExists = $false; PoolExists = $false
+                LiveConfigExists = $false; CurrentVersion = 'unknown'; IncomingVersion = '2.1.0'
+                InputRedirected = $false; Port80ConflictSites = @(); AlternateHttpPort = $null
+            }
+            foreach ($k in $Override.Keys) { $s[$k] = $Override[$k] }
+            $s
+        }
+        function Get-Plan([hashtable] $Parameters = @{}, [hashtable] $State = @{}) {
+            Resolve-InstallPlan -Parameters (New-PlanInput $Parameters) -State (New-PlanState $State)
+        }
+        $script:Upgrade = @{ SiteExists = $true; PoolExists = $true; LiveConfigExists = $true; CurrentVersion = '2.0.0'; IncomingVersion = '2.1.0' }
     }
-    It 'returns None on a fresh non-interactive install' {
-        Resolve-ConfigSyncMode -Requested '' -Force $false -IsUpgrade $false -Interactive $false | Should -Be 'None'
+
+    Context 'hosting mode' {
+        It 'takes an explicit -HostingMode' {
+            (Get-Plan @{ HostingMode = 'Service' }).HostingMode | Should -Be 'Service'
+        }
+        It 'leaves the mode to the operator, defaulting to IIS, when a PassReset site exists' {
+            $plan = Get-Plan @{ HostingMode = '' } @{ DefaultSiteExists = $true }
+            $plan.HostingMode        | Should -BeNullOrEmpty
+            $plan.HostingModeDefault | Should -Be 'IIS'
+        }
+        It 'offers no default on a machine without a PassReset site' {
+            $plan = Get-Plan @{ HostingMode = '' }
+            $plan.HostingMode        | Should -BeNullOrEmpty
+            $plan.HostingModeDefault | Should -BeNullOrEmpty
+        }
     }
-    It 'honors an explicit -ConfigSync value' {
-        Resolve-ConfigSyncMode -Requested 'Diff' -Force $false -IsUpgrade $true -Interactive $true | Should -Be 'Diff'
+
+    Context 'fresh install vs upgrade' {
+        It 'fresh install: no backup, files mirrored, no confirmation' {
+            $plan = Get-Plan
+            $plan.InstallKind        | Should -Be 'Fresh'
+            $plan.ExistingSite       | Should -BeFalse
+            $plan.Backup             | Should -BeFalse
+            $plan.MirrorFiles        | Should -BeTrue
+            $plan.ConfirmUpgrade     | Should -BeFalse
+            $plan.ValidateLiveConfig | Should -BeFalse
+            $plan.IsReconfigure      | Should -BeFalse
+            $plan.IsDowngrade        | Should -BeFalse
+        }
+        It 'newer incoming version over an existing site is an upgrade that asks first' {
+            $plan = Get-Plan @{} $script:Upgrade
+            $plan.InstallKind        | Should -Be 'Upgrade'
+            $plan.ExistingSite       | Should -BeTrue
+            $plan.ExistingPool       | Should -BeTrue
+            $plan.Backup             | Should -BeTrue
+            $plan.MirrorFiles        | Should -BeTrue
+            $plan.ConfirmUpgrade     | Should -BeTrue
+            $plan.ValidateLiveConfig | Should -BeTrue
+        }
+        It '-Force skips the upgrade confirmation' {
+            (Get-Plan @{ Force = $true } $script:Upgrade).ConfirmUpgrade | Should -BeFalse
+        }
+        It 'same version is a reconfigure: no file mirror' {
+            $plan = Get-Plan @{} @{ SiteExists = $true; CurrentVersion = '2.1.0'; IncomingVersion = '2.1.0' }
+            $plan.InstallKind   | Should -Be 'Reconfigure'
+            $plan.IsReconfigure | Should -BeTrue
+            $plan.MirrorFiles   | Should -BeFalse
+        }
+        It '-Reconfigure forces reconfigure over a different version' {
+            $plan = Get-Plan @{ Reconfigure = $true } $script:Upgrade
+            $plan.InstallKind   | Should -Be 'Reconfigure'
+            $plan.MirrorFiles   | Should -BeFalse
+        }
+        It '-Reconfigure is ignored on a fresh install' {
+            $plan = Get-Plan @{ Reconfigure = $true }
+            $plan.IsReconfigure | Should -BeFalse
+            $plan.MirrorFiles   | Should -BeTrue
+        }
+        It 'older incoming version is a downgrade' {
+            $plan = Get-Plan @{} @{ SiteExists = $true; CurrentVersion = '2.2.0'; IncomingVersion = '2.1.0' }
+            $plan.InstallKind   | Should -Be 'Downgrade'
+            $plan.IsDowngrade   | Should -BeTrue
+            $plan.IsReconfigure | Should -BeFalse
+        }
+        It '-Reconfigure plus a downgrade keeps both flags (downgrade wins the label)' {
+            $plan = Get-Plan @{ Reconfigure = $true } @{ SiteExists = $true; CurrentVersion = '2.2.0'; IncomingVersion = '2.1.0' }
+            $plan.InstallKind   | Should -Be 'Downgrade'
+            $plan.IsDowngrade   | Should -BeTrue
+            $plan.IsReconfigure | Should -BeTrue
+        }
+        It 'an unreadable installed version is an upgrade' {
+            (Get-Plan @{} @{ SiteExists = $true; CurrentVersion = 'unknown' }).InstallKind | Should -Be 'Upgrade'
+        }
+        It 'does not validate the live config when the site exists but the file does not' {
+            (Get-Plan @{} @{ SiteExists = $true; LiveConfigExists = $false }).ValidateLiveConfig | Should -BeFalse
+        }
     }
-    It 'returns Merge on a non-interactive upgrade (Service/Console unattended)' {
-        Resolve-ConfigSyncMode -Requested '' -Force $false -IsUpgrade $true -Interactive $false | Should -Be 'Merge'
+
+    Context 'config sync mode (STAB-010/011, #24)' {
+        It 'returns Merge under -Force, even on a fresh install' {
+            (Get-Plan @{ Force = $true }).ConfigSyncMode | Should -Be 'Merge'
+        }
+        It 'returns None on a fresh install' {
+            (Get-Plan @{} @{ InputRedirected = $true }).ConfigSyncMode | Should -Be 'None'
+            (Get-Plan).ConfigSyncMode | Should -Be 'None'
+        }
+        It 'honors an explicit -ConfigSync value' {
+            (Get-Plan @{ ConfigSync = 'Diff' } $script:Upgrade).ConfigSyncMode | Should -Be 'Diff'
+        }
+        It 'returns Merge on an unattended upgrade (input redirected)' {
+            (Get-Plan @{} ($script:Upgrade + @{ InputRedirected = $true })).ConfigSyncMode | Should -Be 'Merge'
+        }
+        It 'leaves an interactive upgrade to the operator' {
+            (Get-Plan @{} $script:Upgrade).ConfigSyncMode | Should -Be 'Prompt'
+        }
+        It 'treats a live config without an IIS site as an upgrade (Service/Console)' {
+            $plan = Get-Plan @{ HostingMode = 'Service' } @{ LiveConfigExists = $true; InputRedirected = $true }
+            $plan.ConfigSyncMode | Should -Be 'Merge'
+            $plan.InstallKind    | Should -Be 'Fresh'
+        }
+    }
+
+    Context 'HTTP port (STAB-001)' {
+        It 'uses -HttpPort when positive and skips the port-80 check for other ports' {
+            $plan = Get-Plan @{ HttpPort = 8081 }
+            $plan.HttpPort         | Should -Be 8081
+            $plan.HttpPortConflict | Should -Be 'NotChecked'
+        }
+        It 'falls back to port 80 for the site when -HttpPort 0' {
+            (Get-Plan @{ HttpPort = 0 }).HttpPort | Should -Be 80
+        }
+        It 'port 80 free on a fresh install' {
+            (Get-Plan).HttpPortConflict | Should -Be 'Free'
+        }
+        It 'asks the operator when port 80 is taken by other sites' {
+            $plan = Get-Plan @{} @{ Port80ConflictSites = @('Default Web Site', 'Legacy', 'Default Web Site'); AlternateHttpPort = 8080 }
+            $plan.HttpPortConflict    | Should -Be 'Prompt'
+            $plan.Port80ConflictSites | Should -Be @('Default Web Site', 'Legacy')
+            $plan.AlternateHttpPort   | Should -Be 8080
+        }
+        It '-Force never stops a foreign site: uses the alternate port' {
+            $plan = Get-Plan @{ Force = $true } @{ Port80ConflictSites = @('Default Web Site'); AlternateHttpPort = 8081 }
+            $plan.HttpPortConflict  | Should -Be 'UseAlternate'
+            $plan.AlternateHttpPort | Should -Be 8081
+        }
+        It 'does not check port 80 on upgrade (the existing binding is kept)' {
+            (Get-Plan @{} ($script:Upgrade + @{ Port80ConflictSites = @('Default Web Site') })).HttpPortConflict | Should -Be 'NotChecked'
+        }
+    }
+
+    Context 'certificate and bindings' {
+        It 'IIS + thumbprint: HTTPS, keep the HTTP redirect binding' {
+            $plan = Get-Plan @{ CertThumbprint = 'ABC123' }
+            $plan.Certificate | Should -Be 'Thumbprint'
+            $plan.UseHttps    | Should -BeTrue
+            $plan.HttpBinding | Should -Be 'Ensure'
+        }
+        It 'IIS + thumbprint + -HttpPort 0: HTTPS only, remove HTTP bindings' {
+            (Get-Plan @{ CertThumbprint = 'ABC123'; HttpPort = 0 }).HttpBinding | Should -Be 'Remove'
+        }
+        It 'IIS without a cert: self-signed by default' {
+            $plan = Get-Plan
+            $plan.Certificate | Should -Be 'SelfSigned'
+            $plan.UseHttps    | Should -BeTrue
+        }
+        It 'IIS without a cert and self-signed disabled: no HTTPS, HTTP bindings untouched' {
+            $plan = Get-Plan @{ AllowSelfSignedCertificate = $false; HttpPort = 0 }
+            $plan.Certificate | Should -Be 'None'
+            $plan.UseHttps    | Should -BeFalse
+            $plan.HttpBinding | Should -Be 'None'
+        }
+        It 'IIS with only -PfxPath: no HTTPS binding (PFX is Service-mode only)' {
+            $plan = Get-Plan @{ PfxPath = 'C:\cert.pfx' }
+            $plan.Certificate | Should -Be 'None'
+            $plan.UseHttps    | Should -BeFalse
+        }
+        It 'Service with both -CertThumbprint and -PfxPath is an error' {
+            (Get-Plan @{ HostingMode = 'Service'; CertThumbprint = 'ABC'; PfxPath = 'C:\c.pfx' }).CertificateError |
+                Should -Be 'Specify either -CertThumbprint or -PfxPath, not both.'
+        }
+        It 'Service without a cert and self-signed disabled is an error' {
+            (Get-Plan @{ HostingMode = 'Service'; AllowSelfSignedCertificate = $false }).CertificateError |
+                Should -Be 'Service mode requires -CertThumbprint or -PfxPath (self-signed fallback disabled by -AllowSelfSignedCertificate:$false).'
+        }
+        It 'Service without a cert: self-signed' {
+            $plan = Get-Plan @{ HostingMode = 'Service' }
+            $plan.Certificate      | Should -Be 'SelfSigned'
+            $plan.CertificateError | Should -BeNullOrEmpty
+            $plan.UseHttps         | Should -BeTrue
+        }
+        It 'Service with -PfxPath: PFX, no thumbprint-based HTTPS' {
+            $plan = Get-Plan @{ HostingMode = 'Service'; PfxPath = 'C:\c.pfx' }
+            $plan.Certificate | Should -Be 'Pfx'
+            $plan.UseHttps    | Should -BeFalse
+        }
+        It 'Console never generates a certificate' {
+            (Get-Plan @{ HostingMode = 'Console' }).Certificate | Should -Be 'None'
+            (Get-Plan @{ HostingMode = 'Console'; CertThumbprint = 'ABC' }).UseHttps | Should -BeTrue
+        }
+    }
+
+    It 'resolves with only DefaultSiteExists known (the early, pre-detection call)' {
+        $plan = Resolve-InstallPlan -Parameters (New-PlanInput @{ HostingMode = 'Service' }) -State @{}
+        $plan.HostingMode | Should -Be 'Service'
+        $plan.Certificate | Should -Be 'SelfSigned'
+        $plan.InstallKind | Should -Be 'Fresh'
+    }
+
+    It 'is pure: never prompts and returns the same plan for the same input' {
+        Mock Read-Host { throw 'must not prompt' }
+        $a = Get-Plan @{} $script:Upgrade
+        $b = Get-Plan @{} $script:Upgrade
+        ($a | ConvertTo-Json -Compress) | Should -Be ($b | ConvertTo-Json -Compress)
+        Should -Invoke Read-Host -Times 0 -Exactly
+    }
+}
+
+Describe 'Get-InstallMachineState: detection without IIS' {
+    BeforeEach {
+        $script:IISAvailable = $false
+        $script:dir = Join-Path ([IO.Path]::GetTempPath()) "ims-$(New-Guid)"
+        New-Item -ItemType Directory -Path $script:dir | Out-Null
+    }
+    AfterEach { Remove-Item $script:dir -Recurse -Force -EA SilentlyContinue }
+
+    It 'reports a live config, no site/pool, unknown versions, and skips the port scan' {
+        '{}' | Set-Content (Join-Path $script:dir 'appsettings.Production.json')
+        $state = Get-InstallMachineState -SiteName 'PassReset' -AppPoolName 'PassResetPool' `
+            -PhysicalPath $script:dir -WebExe (Join-Path $script:dir 'missing.exe') -HostingMode 'IIS'
+        $state.SiteExists          | Should -BeFalse
+        $state.PoolExists          | Should -BeFalse
+        $state.LiveConfigExists    | Should -BeTrue
+        $state.CurrentVersion      | Should -Be 'unknown'
+        $state.IncomingVersion     | Should -BeNullOrEmpty
+        @($state.Port80ConflictSites).Count | Should -Be 0
+        $state.AlternateHttpPort   | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Read-ConfigSyncChoice: operator answer when the plan says Prompt' {
+    It 'maps <Reply> to <Mode>' -TestCases @(
+        @{ Reply = 'r'; Mode = 'Review' }
+        @{ Reply = 'D'; Mode = 'Diff' }
+        @{ Reply = 's'; Mode = 'None' }
+        @{ Reply = 'm'; Mode = 'Merge' }
+        @{ Reply = '';  Mode = 'Merge' }
+    ) {
+        Mock Read-Host { $Reply }
+        Read-ConfigSyncChoice | Should -Be $Mode
     }
 }
 
@@ -222,8 +465,11 @@ Describe 'Service/Console upgrade path syncs config (behavioral) [#24]' {
     AfterEach { Remove-Item $script:dir -Recurse -Force -EA SilentlyContinue }
 
     It 'a Service-mode unattended upgrade resolves to Merge and adds defaults' {
-        # Service/Console have $siteExists=$false; presence of live config => upgrade.
-        $mode = Resolve-ConfigSyncMode -Requested '' -Force $false -IsUpgrade (Test-Path $script:cfg) -Interactive $false
+        # Service/Console have no IIS site; presence of live config => upgrade.
+        $plan = Resolve-InstallPlan `
+            -Parameters @{ HostingMode = 'Service'; Force = $false; ConfigSync = ''; HttpPort = 80 } `
+            -State @{ SiteExists = $false; LiveConfigExists = (Test-Path $script:cfg); InputRedirected = $true }
+        $mode = $plan.ConfigSyncMode
         $mode | Should -Be 'Merge'
         Sync-AppSettingsAgainstSchema -SchemaPath $script:RealSchema -ConfigPath $script:cfg -Mode $mode
         $after = Get-Content $script:cfg -Raw | ConvertFrom-Json
@@ -488,13 +734,6 @@ Describe 'Install-PassReset: STAB-001 HTTP redirect binding uses resolved port' 
     }
 }
 
-Describe 'Install-PassReset: STAB-001 HTTPS-only removal guard intact' {
-    It 'keeps the -HttpPort 0 removal branch guarded by $HttpPort -le 0' {
-        $src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw
-        $src | Should -Match 'if \(\$CertThumbprint -and \$HttpPort -le 0\)'
-    }
-}
-
 Describe 'Install-PassReset: Resolve-DependencyAction' {
     It "returns 'install' when -InstallDependencies yes" {
         Resolve-DependencyAction -InstallDependencies 'yes' -Force $false | Should -Be 'install'
@@ -599,9 +838,6 @@ Describe 'Install-PassReset: Get-DoneBannerMessage' {
 
 Describe 'Install-PassReset: Done banner wiring' {
     BeforeAll { $script:Src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw }
-    It 'Done block calls Get-DoneBannerMessage' {
-        $script:Src | Should -Match 'Get-DoneBannerMessage -BackupPath \$backupPath -IsReconfigure \$isReconfigure'
-    }
     It 'no longer prints an unconditional upgraded banner inside a bare if ($backupPath)' {
         $script:Src | Should -Not -Match "Write-Host '  PassReset upgraded successfully\.'"
     }
