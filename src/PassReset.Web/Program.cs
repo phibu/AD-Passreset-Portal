@@ -633,25 +633,19 @@ catch (OptionsValidationException ex)
     // registration is owned by Install-PassReset.ps1 (plan 08-04); missing source
     // is silently swallowed inside the helper. After logging, re-throw so the
     // ASP.NET Core module / WebApplicationFactory observes the original failure.
-    StartupValidationFailureLogger.LogToEventLog(ex);
-    Log.Fatal(ex, "PassReset configuration validation failed at startup: {Failures}",
-        string.Join(" | ", ex.Failures ?? []));
+    ReportValidationFailure([ex]);
     throw;
 }
 catch (AggregateException ex) when (
     ex.InnerExceptions.Count > 0 && ex.InnerExceptions.All(e => e is OptionsValidationException))
 {
     // ValidateOnStart failures surface here when the host starts (app.Run), wrapped in an
-    // AggregateException. Report them like the case above and exit with 1 instead of an
-    // unhandled-exception crash (exit 139 on Linux), so a container stops with a plain
-    // configuration error. WebApplicationFactory never reaches app.Run, so tests are unaffected.
-    var validation = ex.InnerExceptions.Cast<OptionsValidationException>().ToList();
-    foreach (var inner in validation)
-        StartupValidationFailureLogger.LogToEventLog(inner);
-    Log.Fatal("PassReset configuration validation failed at startup: {Failures}",
-        string.Join(" | ", validation.SelectMany(v => v.Failures ?? [])));
-    Log.CloseAndFlush();
-    return 1;
+    // AggregateException, so the catch above never sees them. Report them the same way:
+    // one fatal line naming every failed setting (the container's startup error).
+    // Re-throw like above: WebApplicationFactory also starts the host through app.Run and
+    // must observe the original failure.
+    ReportValidationFailure(ex.InnerExceptions.Cast<OptionsValidationException>().ToList());
+    throw;
 }
 // NOTE: Do NOT add a broad `catch (Exception)` or a `finally { Log.CloseAndFlush(); }`
 // here. WebApplicationFactory<Program> / HostFactoryResolver re-enters this top-level
@@ -660,6 +654,15 @@ catch (AggregateException ex) when (
 // that signal and breaks subsequent tests with "entry point exited without ever building
 // an IHost". The host owns Serilog's lifetime via UseSerilog(); the process shutdown
 // path flushes the logger — we do not need CloseAndFlush here.
+
+// D-07: Event Log entry per validation failure plus one fatal line naming every failure.
+static void ReportValidationFailure(IReadOnlyList<OptionsValidationException> failures)
+{
+    foreach (var failure in failures)
+        StartupValidationFailureLogger.LogToEventLog(failure);
+    Log.Fatal("PassReset configuration validation failed at startup: {Failures}",
+        string.Join(" | ", failures.SelectMany(f => f.Failures ?? [])));
+}
 
 // Marker type to allow WebApplicationFactory<Program> in test projects.
 // Top-level programs generate an internal Program class; this makes it public.

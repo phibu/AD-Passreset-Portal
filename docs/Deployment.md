@@ -149,7 +149,7 @@ Prepare the service account and LDAPS trust first:
 | `ASPNETCORE_ENVIRONMENT` | `Production` | Production error redaction; the debug provider cannot start. |
 | `WebSettings__UseDebugProvider` | `false` | Never the debug provider. |
 | `PasswordChangeOptions__ProviderMode` | `Ldap` | The only directory adapter on Linux. |
-| `PasswordChangeOptions__UseAutomaticContext` | `false` | Turns on validation of the LDAP settings at startup. |
+| `PasswordChangeOptions__UseAutomaticContext` | `false` | Turns on validation of the LDAP settings at startup. Do not override it: with `true` a container missing LDAP settings starts instead of exiting. |
 | `Kestrel__Endpoints__Https__Url` | `http://+:8080` | Plain HTTP inside the container; TLS ends at the reverse proxy. |
 | `WebSettings__EnableHttpsRedirect` | `false` | The proxy, not the portal, redirects to HTTPS. |
 | `ASPNETCORE_FORWARDEDHEADERS_ENABLED` | `true` | Client IP comes from `X-Forwarded-For` (rate limiting, SIEM). |
@@ -158,8 +158,8 @@ Prepare the service account and LDAPS trust first:
 
 ### Required settings
 
-The container **exits with code 1** and logs `PassReset configuration validation failed at
-startup: …` (naming each missing key) unless all of these are set:
+The container **stops at startup** (non-zero exit code) and logs `PassReset configuration
+validation failed at startup: …`, naming each missing key, unless all of these are set:
 
 | Setting | Source |
 |---|---|

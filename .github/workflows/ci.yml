@@ -164,7 +164,7 @@ jobs:
           code=$?
           set -e
           cat noldap.log
-          [ "$code" = "1" ] || { echo "::error::Expected exit 1 without LDAP settings, got $code"; exit 1; }
+          [ "$code" != "0" ] || { echo "::error::Container exited 0 without LDAP settings"; exit 1; }
           grep -q 'configuration validation failed' noldap.log \
             || { echo "::error::No configuration error in the log"; exit 1; }
           grep -q 'ServiceAccountPassword is required' noldap.log \

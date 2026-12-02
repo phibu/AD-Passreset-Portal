@@ -23,7 +23,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- **Startup configuration errors exit cleanly.** When settings fail validation as the host starts, the portal logs `PassReset configuration validation failed at startup: …` and exits with code 1 instead of crashing on an unhandled exception (exit 139 on Linux). *(web)*
+- **Startup configuration errors are reported.** Settings that fail validation as the host starts now also produce the Event Log entry and the single fatal line `PassReset configuration validation failed at startup: …` naming every failed setting. Before, only failures raised while building the host did. The process still stops with a non-zero exit code. *(web)*
 - **Clear messages for production-redacted and Local Policy errors.** A Password Change that Error Redaction collapses to `Generic` now shows *check your username, current password and the password policy* instead of "An unexpected error occurred"; the wording still reveals nothing about whether the username exists. `BannedWord` and `LocallyKnownPwned` get their own messages; `LocallyKnownPwned` uses `Alerts.ErrorPwnedPassword` when set. *(web)*
 - **Username helper text is respected.** A configured `UsernameHelpblock` / `UsernameDefaultDomainHelperBlock` now wins over the hint generated from `AllowedUsernameAttributes`; the generated hint is the fallback when the field is empty. The shipped templates leave both fields empty, so the generated hint is the default. Existing installs that still carry the old template text ("Your organisation email address" / "Your organisation username") will now see that text instead of the generated hint: clear the fields to get the hint back. *(web, deploy)*
 

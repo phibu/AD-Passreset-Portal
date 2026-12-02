@@ -30,7 +30,7 @@ public sealed class PwnedPasswordChecker : IPwnedPasswordChecker
     /// <param name="disabled">
     /// When <see langword="true"/>, no HTTP request is ever made: <see cref="IsPwnedPasswordAsync"/>
     /// short-circuits to <see langword="false"/> (not pwned) and <see cref="FetchRangeAsync"/> reports
-    /// no result (<c>Unavailable: true</c>). Pass <c>!PasswordChangeOptions.RemotePwnedCheckEnabled</c>.
+    /// no result (<c>Unavailable: true</c>).
     /// </param>
     public PwnedPasswordChecker(HttpClient http, ILogger<PwnedPasswordChecker>? logger = null, bool disabled = false)
     {

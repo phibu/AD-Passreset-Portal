@@ -100,6 +100,7 @@ export async function postPwnedCheck(
     // 429 / 5xx / any other non-OK: try to parse the body (the 503 fail-closed
     // path returns a valid JSON PwnedCheckResponse). If parsing fails, treat as
     // unavailable so the indicator falls through to the warning/hidden state.
+    // 404: the online check is switched off server-side (not an outage).
     if (res.status === 404) {
       return { suffixes: '', unavailable: false, disabled: true };
     }
