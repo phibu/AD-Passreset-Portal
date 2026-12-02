@@ -232,4 +232,4 @@ For issues and feature requests, open an issue at [github.com/phibu/AD-Passreset
 MIT — © 2024–2026 phibu ([github.com/phibu](https://github.com/phibu))
 
 Inspired by [PassCore](https://github.com/unosquare/passcore) by Unosquare LLC (MIT).
-See [LICENSE](LICENSE) for full text and attribution.
+See [LICENSE](LICENSE) for the full text and [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES) for attribution.
