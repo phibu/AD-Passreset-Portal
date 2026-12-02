@@ -16,7 +16,10 @@ public static class LogSanitizer
     /// </summary>
     public static string? ForLog(string? value)
     {
-        if (string.IsNullOrEmpty(value)) return value;
+        // Return constants, never the raw input: CodeQL's taint tracking cannot see that
+        // the value is null/empty here and would treat a `return value;` as an unsanitized path.
+        if (value is null) return null;
+        if (value.Length == 0) return string.Empty;
 
         var escaped = value
             .Replace("\r", "\\r", StringComparison.Ordinal)
