@@ -17,6 +17,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - **Clearer classification of Windows ChangePassword errors.** When AD rejects the current password during the change itself, the Windows provider now returns `InvalidCredentials` ("Current password is incorrect.") instead of `ComplexPassword`. *(provider)*
 - **Startup log names the directory adapter.** The `PassReset starting` line now includes `DirectoryAdapter: …` (for example `LdapPasswordChangeProvider`). *(web)*
 
+### Removed
+
+- **`PasswordChangeOptions.AllowSetPasswordFallback`.** Password changes always use the user's current password; the administrative `SetPassword` / `unicodePwd` replace path is gone. An existing configuration that still has the key starts normally (a `true` value logs a startup warning), and the schema marks the key obsolete so the installer's config sync reports it. See [`UPGRADING.md`](UPGRADING.md). *(common, provider, web)*
+
 ### Added
 
 - **Switch off the online pwned-password check** with `PasswordChangeOptions.PwnedCheckEnabled` (default `true`). When `false`, or when `LocalPolicy.LocalPwnedPasswordsPath` is set, the portal makes no calls to the HaveIBeenPwned range API: no submit-time check, the pre-check endpoint answers `404`, and the form hides the breach indicator. The client reads the effective state from `GET /api/password` (`pwnedCheckEnabled`). Previously an offline corpus stopped only the submit-time call; the pre-check endpoint still proxied to HIBP. *(common, web)* (#113)

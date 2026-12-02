@@ -239,6 +239,35 @@ public class LdapPasswordChangeProviderTests
         Assert.Equal(0, fake.ModifyCallCount);
     }
 
+    [Fact]
+    public async Task PerformPasswordChangeAsync_AlwaysSendsTheAtomicChange_EvenIfAnOldConfigEnabledTheRemovedFallback()
+    {
+        // AllowSetPasswordFallback was removed (ticket 09). If the property still exists, switch it
+        // on as an old appsettings.Production.json would; the change must stay Delete(old)+Add(new).
+        var opts = new PasswordChangeOptions
+        {
+            AllowedUsernameAttributes = new[] { "samaccountname" },
+            BaseDn = "DC=corp,DC=example,DC=com",
+            ServiceAccountDn = "CN=svc,DC=corp,DC=example,DC=com",
+            ServiceAccountPassword = "svcpw",
+            LdapHostnames = new[] { "dc01.corp.example.com" },
+            LdapPort = 636,
+        };
+        typeof(PasswordChangeOptions).GetProperty("AllowSetPasswordFallback")?.SetValue(opts, true);
+        var (sut, fake) = Build(opts);
+        fake.OnSearch(
+            "(sAMAccountName=alice)",
+            MakeResponse(MakeEntry("CN=Alice,OU=Users,DC=corp,DC=example,DC=com")));
+        fake.OnModify("CN=Alice,OU=Users,DC=corp,DC=example,DC=com", MakeModifyResponse(ResultCode.Success));
+
+        await sut.PerformPasswordChangeAsync("alice", "OldPass1!", "NewPass1!");
+
+        var modify = fake.LastModifyRequest!;
+        Assert.Equal(
+            new[] { DirectoryAttributeOperation.Delete, DirectoryAttributeOperation.Add },
+            modify.Modifications.Cast<DirectoryAttributeModification>().Select(m => m.Operation));
+    }
+
     // ----- Account-state codes only after the current password is verified --------------------
 
     private static PasswordChangeOptions GroupAndAgeOptions() => new()

@@ -31,6 +31,16 @@ Secret handling: [`docs/Secret-Management.md`](docs/Secret-Management.md).
 
 ## Version-specific notes
 
+### Unreleased — `AllowSetPasswordFallback` removed
+
+`PasswordChangeOptions:AllowSetPasswordFallback` no longer exists. PassReset always changes the
+password with the user's current password and never falls back to an administrative reset. An
+existing `appsettings.Production.json` that still contains the key keeps working: the key is
+ignored, and if it is `true` the portal logs a warning at startup. The installer's config sync
+(`-ConfigSync Review`) reports the key as obsolete so you can remove it. If password changes failed
+before because the service account lacks the **Change Password** right, grant that right (see
+[`docs/AD-ServiceAccount-Setup.md`](docs/AD-ServiceAccount-Setup.md)).
+
 ### Unreleased — username helper text
 
 Configured `ClientSettings:ChangePasswordForm:UsernameHelpblock` and

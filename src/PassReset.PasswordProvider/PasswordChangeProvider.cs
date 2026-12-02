@@ -542,21 +542,6 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
     }
 
     /// <summary>
-    /// Decides whether a <c>ChangePassword</c> COMException (already determined NOT to be a
-    /// policy-violation HResult) may fall back to the administrative <c>SetPassword</c> reset.
-    /// Fallback is permitted ONLY with explicit credentials (<paramref name="useAutomaticContext"/>
-    /// false) AND when the operator has opted in (<paramref name="allowSetPasswordFallback"/> true).
-    /// Static + logger-free so the gating rule is unit-testable without a live principal.
-    /// </summary>
-    /// <remarks>
-    /// SetPassword bypasses AD password-history enforcement, so it is off by default. The
-    /// minimum-password-age rejection is classified and thrown <em>before</em> this check
-    /// (see <see cref="ClassifyChangePasswordHResult"/>), so it can never reach the fallback.
-    /// </remarks>
-    internal static bool ShouldFallBackToSetPassword(bool useAutomaticContext, bool allowSetPasswordFallback)
-        => !useAutomaticContext && allowSetPasswordFallback;
-
-    /// <summary>
     /// STAB-004: classifies an <see cref="UnauthorizedAccessException"/> wrapping E_ACCESSDENIED.
     /// Throws <see cref="ApiErrorException"/>(PasswordTooRecentlyChanged) for policy-violation
     /// HResults; rethrows the original for genuine permission failures so the outer catch logs
@@ -580,8 +565,9 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
         }
         catch (System.Runtime.InteropServices.COMException comEx)
         {
-            // BUG-002 / STAB-004: classify well-known HResults BEFORE any SetPassword fallback.
-            // Min-age rejection must never be routed through SetPassword (which bypasses history).
+            // BUG-002 / STAB-004: classify well-known HResults. AccountManagement converts most ADSI
+            // errors from ChangePassword into typed exceptions (PasswordException, UnauthorizedAccessException,
+            // ...), so a raw COMException here is usually a bind or transport fault.
             var classified = ClassifyChangePasswordHResult(comEx.HResult);
             if (classified is not null)
             {
@@ -598,28 +584,13 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
                     classified.Value);
             }
 
-            // COMException is thrown by System.DirectoryServices when the LDAP operation is
-            // rejected at the protocol level — typically because the service account has
-            // "Reset Password" rights but not "Change Password" rights on the target object.
-            // SetPassword is an administrative reset and is only attempted with explicit credentials
-            // when explicitly opted in, because it bypasses AD password history enforcement.
-            if (!ShouldFallBackToSetPassword(_options.UseAutomaticContext, _options.AllowSetPasswordFallback))
-            {
-                ExceptionChainLogger.LogExceptionChain(_logger, comEx,
-                    "ChangePassword failed (HRESULT={HResult}); SetPassword fallback is {Status} " +
-                    "(UseAutomaticContext={UseAutomaticContext}, AllowSetPasswordFallback={AllowSetPasswordFallback})",
-                    comEx.HResult,
-                    _options.AllowSetPasswordFallback ? "disabled (auto context)" : "disabled",
-                    _options.UseAutomaticContext,
-                    _options.AllowSetPasswordFallback);
-                throw;
-            }
-
+            // Unclassified: log the chain and rethrow; the outer catch returns Generic. There is no
+            // administrative SetPassword fallback (removed in ticket 09: it never served its stated
+            // purpose and could only bypass password history).
             ExceptionChainLogger.LogExceptionChain(_logger, comEx,
-                "ChangePassword failed (HRESULT={HResult}), falling back to SetPassword for user {User}. Note: SetPassword bypasses AD password history.",
-                comEx.HResult, userPrincipal.Name);
-            userPrincipal.SetPassword(newPassword);
-            _logger.LogDebug("Password set via SetPassword fallback for user {User}", userPrincipal.Name);
+                "ChangePassword failed for {User} (HRESULT=0x{Hex:X8})",
+                userPrincipal.SamAccountName, comEx.HResult);
+            throw;
         }
         catch (UnauthorizedAccessException uaEx)
         {

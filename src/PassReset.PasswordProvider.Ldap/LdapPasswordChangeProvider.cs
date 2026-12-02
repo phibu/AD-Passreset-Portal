@@ -145,7 +145,7 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
 
         try
         {
-            var modifyRequest = BuildChangePasswordRequest(userDn, currentPassword, newPassword, opts.AllowSetPasswordFallback);
+            var modifyRequest = BuildChangePasswordRequest(userDn, currentPassword, newPassword);
             var response = session.Modify(modifyRequest);
 
             if (response.ResultCode != ResultCode.Success)
@@ -180,7 +180,7 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
     }
 
     private static ModifyRequest BuildChangePasswordRequest(
-        string userDn, string current, string next, bool allowSetFallback)
+        string userDn, string current, string next)
     {
         // AD atomic change-password pattern: single ModifyRequest with Delete(old) + Add(new)
         // on unicodePwd. The value must be UTF-16LE-encoded and wrapped in literal quote chars.
@@ -198,18 +198,8 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
         var oldBytes = System.Text.Encoding.Unicode.GetBytes($"\"{current}\"");
         var newBytes = System.Text.Encoding.Unicode.GetBytes($"\"{next}\"");
 
-        if (allowSetFallback)
-        {
-            // Replace semantic: SetPassword equivalent — bypasses history. Opt-in only.
-            var replace = new DirectoryAttributeModification
-            {
-                Operation = DirectoryAttributeOperation.Replace,
-                Name = LdapAttributeNames.UnicodePwd,
-            };
-            replace.Add(newBytes);
-            return new ModifyRequest(userDn, replace);
-        }
-
+        // Always the atomic change (never a Replace): AD verifies the old password in the same
+        // operation, so the service account can never reset a password without it.
         var del = new DirectoryAttributeModification
         {
             Operation = DirectoryAttributeOperation.Delete,

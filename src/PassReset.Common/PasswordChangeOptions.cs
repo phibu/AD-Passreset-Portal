@@ -93,19 +93,6 @@ public class PasswordChangeOptions : IAppSettings
     public bool AllowOnGroupCheckFailure { get; set; }
 
     /// <summary>
-    /// When true, falls back to the administrative <c>SetPassword</c> API if the user-initiated
-    /// <c>ChangePassword</c> call fails with a COMException (only when <see cref="UseAutomaticContext"/> is false).
-    /// Warning: <c>SetPassword</c> bypasses AD password history enforcement.
-    /// Default: false.
-    /// </summary>
-    /// <remarks>
-    /// Windows provider only. The LDAP provider ignores this flag — AD's server-side enforcement
-    /// is authoritative, and no equivalent COMException fallback exists in
-    /// System.DirectoryServices.Protocols.
-    /// </remarks>
-    public bool AllowSetPasswordFallback { get; set; }
-
-    /// <summary>
     /// When true, blocks password changes that occur before the domain minimum password age (minPwdAge) has elapsed.
     /// </summary>
     public bool EnforceMinimumPasswordAge { get; set; } = true;

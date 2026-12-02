@@ -276,6 +276,9 @@ try
             "PasswordExpiryNotificationSettings.Enabled is true but SmtpSettings.Host is empty. " +
             "Expiry notification emails will be silently discarded.");
 
+    foreach (var removedSettingWarning in PassReset.Web.Configuration.RemovedSettings.Warnings(builder.Configuration))
+        Log.Warning("{RemovedSettingWarning}", removedSettingWarning);
+
     if (passwordChangeOptions.PortalLockoutThreshold >= 10)
         Log.Warning(
             "PortalLockoutThreshold is {Threshold} (>= 10). This is unusually high and may indicate a misconfiguration. Typical values are 3-5.",
