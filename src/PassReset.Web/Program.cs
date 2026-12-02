@@ -522,6 +522,8 @@ try
     // ─── Build app ────────────────────────────────────────────────────────────────
     var app = builder.Build();
 
+    // The build-linux smoke step in .github/workflows/ci.yml greps this line for
+    // "DirectoryAdapter: LdapPasswordChangeProvider". Update it if you reword this.
     Log.Information(
         "PassReset starting. HostingMode: {HostingMode}. DirectoryAdapter: {DirectoryAdapter}. Process: {Process}. Endpoint: {Urls}.",
         hostingMode,
