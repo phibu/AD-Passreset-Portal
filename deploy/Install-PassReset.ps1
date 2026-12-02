@@ -346,6 +346,59 @@ Troubleshooting:
 "@
 }
 
+function Invoke-PostDeployVerification {
+    <#
+        STAB-019/STAB-024 (#126): probe a freshly deployed PassReset until it answers
+        healthy, or give up. Each attempt waits 2s, then GETs $BaseUrl/api/health and
+        every -AdditionalPaths entry. An attempt succeeds only when every response is
+        200 AND the /api/health aggregate status is 'healthy' (Test-HealthResponseHealthy).
+        A request that throws (refused, timeout, unknown host, non-2xx under
+        Invoke-WebRequest -ErrorAction Stop) writes "Attempt n/max: <message>" as a
+        warning and the next attempt runs.
+        STAB-028: this is a health probe, not a certificate-trust test, so an https
+        base URL skips certificate validation (the probe host can differ from the
+        cert's CN/SAN).
+        -HttpInvoker is the seam for tests: param([string] $Uri, [hashtable] $RequestArgs),
+        returns an object with StatusCode and Content. Default: Invoke-WebRequest.
+        Never exits: returns Ok, Attempts and the last /api/health response (LastHealth),
+        and the caller reports and exits.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $BaseUrl,
+        [string[]]    $AdditionalPaths = @(),
+        [int]         $MaxAttempts     = 10,
+        [scriptblock] $HttpInvoker     = { param([string] $Uri, [hashtable] $RequestArgs) Invoke-WebRequest -Uri $Uri @RequestArgs }
+    )
+
+    $reqArgs = @{ UseBasicParsing = $true; TimeoutSec = 5; ErrorAction = 'Stop' }
+    if ($BaseUrl -like 'https://*') { $reqArgs.SkipCertificateCheck = $true }
+
+    $attempt    = 0
+    $ok         = $false
+    $lastHealth = $null
+    do {
+        Start-Sleep -Seconds 2
+        $attempt++
+        try {
+            $lastHealth = & $HttpInvoker "$BaseUrl/api/health" $reqArgs
+            $allOk = $true
+            foreach ($path in $AdditionalPaths) {
+                $resp = & $HttpInvoker "$BaseUrl$path" $reqArgs
+                if ($resp.StatusCode -ne 200) { $allOk = $false }
+            }
+            if ($lastHealth.StatusCode -eq 200 -and $allOk -and
+                (Test-HealthResponseHealthy -HealthJson $lastHealth.Content)) {
+                $ok = $true
+            }
+        } catch {
+            Write-Warning ("Attempt {0}/{1}: {2}" -f $attempt, $MaxAttempts, $_.Exception.Message)
+        }
+    } while (-not $ok -and $attempt -lt $MaxAttempts)
+
+    return [pscustomobject]@{ Ok = $ok; Attempts = $attempt; LastHealth = $lastHealth }
+}
+
 # STAB-016: validate that an HTTPS binding exists on the configured port. Pure function
 # (takes a binding collection) so Pester can exercise it without a live IIS site. Returns
 # a small object the caller uses to Write-Ok / Write-Warn (warn-not-block per D-13).
@@ -2087,39 +2140,16 @@ if (-not $SkipHealthCheck) {
         "http://${hostHeader}:${selectedHttpPort}"
     }
 
-    $maxAttempts  = 10
-    $attempt      = 0
-    $ok           = $false
-    $lastHealth   = $null
-    $lastSettings = $null
-
-    # STAB-028: this is a post-deploy HEALTH probe, not a certificate-trust test. The
-    # health URL is built from the machine/binding host, which legitimately differs from
-    # the certificate's CN/SAN (self-signed lab certs, or a cert issued for the public DNS
-    # name while we probe via COMPUTERNAME). Skip cert validation for the HTTPS probe so a
-    # name/trust mismatch does not fail an otherwise-healthy deployment. Connectivity + a
-    # healthy aggregate status are what we verify.
-    $reqArgs = @{ UseBasicParsing = $true; TimeoutSec = 5; ErrorAction = 'Stop' }
-    if ($baseUrl -like 'https://*') { $reqArgs.SkipCertificateCheck = $true }
+    $maxAttempts = 10
 
     Write-Step "Verifying deployment at $baseUrl (up to $maxAttempts x 2s)"
 
-    do {
-        Start-Sleep -Seconds 2
-        $attempt++
-        try {
-            $lastHealth   = Invoke-WebRequest -Uri "$baseUrl/api/health"   @reqArgs
-            $lastSettings = Invoke-WebRequest -Uri "$baseUrl/api/password" @reqArgs
-            if ($lastHealth.StatusCode -eq 200 -and $lastSettings.StatusCode -eq 200 -and
-                (Test-HealthResponseHealthy -HealthJson $lastHealth.Content)) {
-                $ok = $true
-            }
-        } catch {
-            Write-Warning ("Attempt {0}/{1}: {2}" -f $attempt, $maxAttempts, $_.Exception.Message)
-        }
-    } while (-not $ok -and $attempt -lt $maxAttempts)
+    # /api/password must answer 200 too (the SPA's settings endpoint). The probe skips
+    # certificate validation for https (STAB-028) — see Invoke-PostDeployVerification.
+    $verification = Invoke-PostDeployVerification -BaseUrl $baseUrl -AdditionalPaths '/api/password' -MaxAttempts $maxAttempts
+    $lastHealth   = $verification.LastHealth
 
-    if (-not $ok) {
+    if (-not $verification.Ok) {
         $healthLogsPath = Join-Path $env:SystemDrive 'inetpub\logs\PassReset'
         $bodySnippet = if ($lastHealth) { $lastHealth.Content } else { '(no response)' }
         Write-Host ''
@@ -2178,20 +2208,11 @@ elseif ($HostingMode -eq 'Service') {
     # listener in Service mode; the http branch is a defensive fallback only.
     $svcBase = if ($CertThumbprint) { "https://${env:COMPUTERNAME}:${HttpsPort}" } else { "http://${env:COMPUTERNAME}:${selectedHttpPort}" }
     if (-not $SkipHealthCheck) {
-        # STAB-028: health probe, not a cert-trust test — skip cert validation for HTTPS so a
-        # CN/SAN mismatch (cert issued for a DNS name != COMPUTERNAME) doesn't fail a healthy deploy.
-        $svcReqArgs = @{ UseBasicParsing = $true; TimeoutSec = 5; ErrorAction = 'Stop' }
-        if ($svcBase -like 'https://*') { $svcReqArgs.SkipCertificateCheck = $true }
+        # STAB-028: health probe, not a cert-trust test — Invoke-PostDeployVerification skips
+        # cert validation for HTTPS so a CN/SAN mismatch doesn't fail a healthy deploy.
         Write-Step "Verifying service at $svcBase/api/health (up to 10 x 2s)"
-        $svcOk = $false
-        for ($i = 1; $i -le 10 -and -not $svcOk; $i++) {
-            Start-Sleep -Seconds 2
-            try {
-                $r = Invoke-WebRequest -Uri "$svcBase/api/health" @svcReqArgs
-                if ($r.StatusCode -eq 200 -and (Test-HealthResponseHealthy -HealthJson $r.Content)) { $svcOk = $true }
-            } catch { Write-Warning ("Attempt {0}/10: {1}" -f $i, $_.Exception.Message) }
-        }
-        if (-not $svcOk) {
+        $svcVerification = Invoke-PostDeployVerification -BaseUrl $svcBase -MaxAttempts 10
+        if (-not $svcVerification.Ok) {
             Write-Host (Get-HealthFailureDiagnostics -BaseUrl $svcBase -LogsPath (Join-Path $PhysicalPath 'logs')) -ForegroundColor Yellow
             Write-Error 'Service-mode post-deploy health check failed.'
             exit 1

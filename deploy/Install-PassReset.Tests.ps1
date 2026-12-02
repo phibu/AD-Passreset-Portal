@@ -290,23 +290,100 @@ Describe 'Install-PassReset: Test-HttpsBinding' {
     }
 }
 
-Describe 'STAB-018 / #34 post-deploy health contract' {
+Describe 'Invoke-PostDeployVerification (STAB-018/019/024, #126)' {
     BeforeAll {
-        $script:InstallerPath = Join-Path $PSScriptRoot 'Install-PassReset.ps1'
-        $script:InstallerText = Get-Content -Raw -Path $script:InstallerPath
+        $script:HealthyBody  = '{"status":"healthy","checks":{"ad":{"status":"healthy"}}}'
+        $script:DegradedBody = '{"status":"degraded","checks":{}}'
+        function New-FakeResponse([int] $StatusCode, [string] $Content = '') {
+            [pscustomobject]@{ StatusCode = $StatusCode; Content = $Content }
+        }
+    }
+    BeforeEach {
+        # The verifier waits before every attempt; keep the suite fast.
+        Mock Start-Sleep { }
+        $script:Calls = [System.Collections.Generic.List[object]]::new()
     }
 
-    It 'treats HTTP 200 from /api/health as deployment success' {
-        $script:InstallerText | Should -Match '\$lastHealth\.StatusCode -eq 200'
+    It 'healthy: succeeds on the first attempt when every endpoint answers 200 and status is healthy' {
+        $invoker = { param($Uri, $RequestArgs) $script:Calls.Add($Uri); New-FakeResponse 200 $script:HealthyBody }
+        $r = Invoke-PostDeployVerification -BaseUrl 'http://host01:80' -AdditionalPaths '/api/password' -HttpInvoker $invoker
+        $r.Ok         | Should -BeTrue
+        $r.Attempts   | Should -Be 1
+        $r.LastHealth.Content | Should -Be $script:HealthyBody
+        $script:Calls | Should -Be @('http://host01:80/api/health', 'http://host01:80/api/password')
     }
 
-    It 'queries the /api/health endpoint during post-deploy verification' {
-        $script:InstallerText | Should -Match '/api/health'
+    It 'waits 2 seconds before each attempt' {
+        $invoker = { param($Uri, $RequestArgs) New-FakeResponse 200 $script:HealthyBody }
+        Invoke-PostDeployVerification -BaseUrl 'http://host01:80' -HttpInvoker $invoker | Out-Null
+        Should -Invoke Start-Sleep -Times 1 -Exactly -ParameterFilter { $Seconds -eq 2 }
     }
 
-    It 'hard-fails the install when the health check never returns 200' {
-        $script:InstallerText | Should -Match 'Post-deploy health check failed'
-        $script:InstallerText | Should -Match 'exit 1'
+    It 'unhealthy status code: fails after MaxAttempts when /api/health keeps answering 503' {
+        $invoker = { param($Uri, $RequestArgs) $script:Calls.Add($Uri); New-FakeResponse 503 $script:HealthyBody }
+        $r = Invoke-PostDeployVerification -BaseUrl 'http://host01:80' -MaxAttempts 3 -HttpInvoker $invoker
+        $r.Ok       | Should -BeFalse
+        $r.Attempts | Should -Be 3
+        $script:Calls.Count | Should -Be 3
+    }
+
+    It 'unhealthy status code on an additional endpoint fails the attempt' {
+        $invoker = {
+            param($Uri, $RequestArgs)
+            if ($Uri -like '*/api/password') { New-FakeResponse 500 } else { New-FakeResponse 200 $script:HealthyBody }
+        }
+        $r = Invoke-PostDeployVerification -BaseUrl 'http://host01:80' -AdditionalPaths '/api/password' -MaxAttempts 2 -HttpInvoker $invoker
+        $r.Ok | Should -BeFalse
+    }
+
+    It 'unhealthy aggregate: a 200 with status degraded is not success' {
+        $invoker = { param($Uri, $RequestArgs) New-FakeResponse 200 $script:DegradedBody }
+        $r = Invoke-PostDeployVerification -BaseUrl 'http://host01:80' -MaxAttempts 2 -HttpInvoker $invoker
+        $r.Ok | Should -BeFalse
+        $r.LastHealth.Content | Should -Be $script:DegradedBody
+    }
+
+    It 'timeout/retry: warns per failed attempt and succeeds once the app answers' {
+        $invoker = {
+            param($Uri, $RequestArgs)
+            $script:Calls.Add($Uri)
+            if ($script:Calls.Count -le 2) { throw 'The request was canceled due to the configured HttpClient.Timeout of 5 seconds elapsing.' }
+            New-FakeResponse 200 $script:HealthyBody
+        }
+        $r = Invoke-PostDeployVerification -BaseUrl 'http://host01:80' -HttpInvoker $invoker -WarningVariable w 3>$null
+        $r.Ok       | Should -BeTrue
+        $r.Attempts | Should -Be 3
+        @($w).Count | Should -Be 2
+        "$($w[0])"  | Should -Match '^Attempt 1/10: The request was canceled'
+        "$($w[1])"  | Should -Match '^Attempt 2/10: '
+    }
+
+    It 'unreachable host: fails after MaxAttempts with no response and one warning per attempt' {
+        $invoker = { param($Uri, $RequestArgs) throw 'No such host is known. (nohost:443)' }
+        $r = Invoke-PostDeployVerification -BaseUrl 'https://nohost:443' -MaxAttempts 4 -HttpInvoker $invoker -WarningVariable w 3>$null
+        $r.Ok         | Should -BeFalse
+        $r.Attempts   | Should -Be 4
+        $r.LastHealth | Should -BeNullOrEmpty
+        @($w).Count   | Should -Be 4
+        "$($w[3])"    | Should -Be 'Attempt 4/4: No such host is known. (nohost:443)'
+    }
+
+    # STAB-028: the probe is a health check, not a cert-trust test.
+    It 'skips certificate validation for an https base URL' {
+        $seen = [System.Collections.Generic.List[hashtable]]::new()
+        $invoker = { param($Uri, $RequestArgs) $seen.Add($RequestArgs); New-FakeResponse 200 $script:HealthyBody }
+        Invoke-PostDeployVerification -BaseUrl 'https://host01:443' -HttpInvoker $invoker | Out-Null
+        $seen[0].SkipCertificateCheck | Should -BeTrue
+        $seen[0].TimeoutSec           | Should -Be 5
+        $seen[0].UseBasicParsing      | Should -BeTrue
+        $seen[0].ErrorAction          | Should -Be 'Stop'
+    }
+
+    It 'keeps certificate validation flags off for an http base URL' {
+        $seen = [System.Collections.Generic.List[hashtable]]::new()
+        $invoker = { param($Uri, $RequestArgs) $seen.Add($RequestArgs); New-FakeResponse 200 $script:HealthyBody }
+        Invoke-PostDeployVerification -BaseUrl 'http://host01:80' -HttpInvoker $invoker | Out-Null
+        $seen[0].ContainsKey('SkipCertificateCheck') | Should -BeFalse
     }
 }
 
@@ -606,27 +683,6 @@ Describe 'Install-PassReset: health host-header wiring' {
     }
 }
 
-Describe 'Install-PassReset: health block validation wiring' {
-    BeforeAll { $script:Src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw }
-    It 'gates success on Test-HealthResponseHealthy, not just StatusCode 200' {
-        $script:Src | Should -Match 'Test-HealthResponseHealthy'
-    }
-    It 'emits Get-HealthFailureDiagnostics on failure' {
-        $script:Src | Should -Match 'Get-HealthFailureDiagnostics'
-    }
-    It 'still exits 1 on final failure' {
-        $script:Src | Should -Match 'exit 1'
-    }
-    It 'still bypasses under -SkipHealthCheck' {
-        $script:Src | Should -Match 'if \(-not \$SkipHealthCheck\)'
-    }
-    # STAB-028: the post-deploy probe is a health check, not a cert-trust test — it must
-    # skip cert validation for HTTPS so a CN/SAN mismatch does not fail a healthy deploy.
-    It 'skips certificate validation on the HTTPS post-deploy probe' {
-        $script:Src | Should -Match 'SkipCertificateCheck'
-    }
-}
-
 Describe 'Install-PassReset: EnableHttpsRedirect check reads the final config [STAB-027]' {
     BeforeAll { $script:Src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw }
     # The recommendation must run AFTER section 7 writes the starter config and 9b syncs it,
@@ -641,9 +697,6 @@ Describe 'Install-PassReset: EnableHttpsRedirect check reads the final config [S
 
 Describe 'Install-PassReset: non-IIS post-deploy reporting' {
     BeforeAll { $script:Src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw }
-    It 'Service mode references the health endpoint for verification' {
-        $script:Src | Should -Match "(?s)HostingMode -eq 'Service'.*api/health"
-    }
     It 'Console mode prints a health verification note' {
         $script:Src | Should -Match "(?s)HostingMode -eq 'Console'.*health"
     }
@@ -655,9 +708,6 @@ Describe 'Install-PassReset: STAB-019 regression guards' {
     }
     It 'host-header wildcard binding falls back to COMPUTERNAME (no behavior change for default installs)' {
         Resolve-HealthHostHeader -BindingInformation '*:443:' -Fallback 'DEFAULT' | Should -Be 'DEFAULT'
-    }
-    It 'health block still wrapped by -SkipHealthCheck guard' {
-        (Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw) | Should -Match 'if \(-not \$SkipHealthCheck\)'
     }
 }
 
