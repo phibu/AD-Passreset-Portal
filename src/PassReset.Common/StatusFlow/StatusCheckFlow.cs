@@ -54,7 +54,7 @@ public sealed class StatusCheckFlow(
     {
         _logger.LogInformation(
             "PasswordChange outcome={Outcome} user={User} ip={Ip}",
-            outcome, request.Username, context.ClientIp);
+            outcome, LogSanitizer.ForLog(request.Username), context.ClientIp);
 
         _siem.LogEvent(new AuditEvent(
             EventType: eventType,

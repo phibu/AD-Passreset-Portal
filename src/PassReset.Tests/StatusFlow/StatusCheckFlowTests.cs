@@ -52,6 +52,21 @@ public class StatusCheckFlowTests
         return (flow, reader, recaptcha, siem);
     }
 
+    [Fact]
+    public async Task ForgedUsername_CannotBreakTheLogLine()
+    {
+        var log = new RecordingLogger();
+        var (flow, reader, _, _) = Build(new TestGateSettings(), logger: log);
+        reader.GetUserPasswordStatusAsync(default!, default!).ReturnsForAnyArgs(Failure(ApiErrorCode.InvalidCredentials));
+
+        await flow.HandleAsync(Req(user: "alice\r\nINFO forged"), Ctx());
+
+        var line = Assert.Single(log.Entries).Message;
+        Assert.DoesNotContain('\n', line);
+        Assert.Equal(
+            "PasswordChange outcome=StatusFailed:InvalidCredentials user=alice\\r\\nINFO forged ip=10.0.0.1", line);
+    }
+
     // The app-log line the pre-flow controller wrote for every Status Check decision.
     [Fact]
     public async Task EachDecision_WritesOutcomeLogLine()
