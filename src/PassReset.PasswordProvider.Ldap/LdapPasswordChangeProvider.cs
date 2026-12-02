@@ -136,15 +136,14 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
         }
 
         // Account rules (Change Eligibility): this adapter supplies the facts, the evaluator decides.
-        // The evaluator runs the memberOf read only when a group rule is configured.
+        // The evaluator runs the memberOf, pwdLastSet and minPwdAge reads only when a rule needs them.
+        // AD still enforces minPwdAge on the write; LdapErrorMapping classifies that rejection.
         var accountCheck = _accountEligibility.Evaluate(
-            AccountFacts.ReadGroupsOnDemand(username, () => ReadUserGroups(session, userDn)));
+            AccountFacts.ReadGroupsOnDemand(username, () => ReadUserGroups(session, userDn))
+                .ReadPasswordAgeOnDemand(
+                    () => ReadPasswordLastSet(session, userDn),
+                    () => ReadMinimumPasswordAge(session)));
         if (accountCheck is not null) return accountCheck;
-
-        // STAB-004: defense-in-depth client-side check of domain minPwdAge against pwdLastSet.
-        // Avoids the round-trip + opaque AD error that the server would return otherwise.
-        var agePrecheck = PreCheckMinPwdAge(session, userDn);
-        if (agePrecheck is not null) return agePrecheck;
 
         try
         {
@@ -317,31 +316,26 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
     }
 
     /// <summary>
-    /// STAB-004 defense-in-depth: blocks a change request when <c>now - pwdLastSet</c>
-    /// is shorter than the domain's <c>minPwdAge</c>. Skipped silently when
-    /// <see cref="PasswordChangeOptions.EnforceMinimumPasswordAge"/> is false, when the
-    /// rootDSE query returned no <c>minPwdAge</c>, or when the user has no <c>pwdLastSet</c>
-    /// attribute (which would mean "must change at next logon" — let AD handle that path).
+    /// Reads the domain <c>minPwdAge</c> from the rootDSE entry for the minimum-age rule.
+    /// Returns <see cref="TimeSpan.Zero"/> when the value is missing or unreadable.
     /// </summary>
-    private ApiErrorItem? PreCheckMinPwdAge(ILdapSession session, string userDn)
+    private static TimeSpan ReadMinimumPasswordAge(ILdapSession session)
     {
-        var opts = _options.Value;
-        if (!opts.EnforceMinimumPasswordAge) return null;
-
         var rootDse = session.RootDse;
-        if (rootDse is null || !rootDse.Attributes.Contains(LdapAttributeNames.MinPwdAge))
-            return null;
-
-        if (!long.TryParse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MinPwdAge), out var minPwdAgeRaw))
-            return null;
+        if (rootDse is null
+            || !long.TryParse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MinPwdAge), out var minPwdAgeRaw))
+            return TimeSpan.Zero;
 
         // AD stores minPwdAge as a negative 100-ns interval (e.g. -864000000000 == 1 day).
-        // Zero means no minimum age is enforced.
-        if (minPwdAgeRaw == 0) return null;
-        var minPwdAge = TimeSpan.FromTicks(Math.Abs(minPwdAgeRaw));
+        return TimeSpan.FromTicks(Math.Abs(minPwdAgeRaw));
+    }
 
-        // Read pwdLastSet for the user via Base-scope search.
-        long pwdLastSetRaw;
+    /// <summary>
+    /// Reads the user's <c>pwdLastSet</c> for the minimum-age rule. Returns <c>null</c> when it is 0 or less
+    /// (must change at next logon), missing, or the read fails.
+    /// </summary>
+    private DateTimeOffset? ReadPasswordLastSet(ILdapSession session, string userDn)
+    {
         try
         {
             var req = new SearchRequest(
@@ -351,31 +345,16 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
                 attributeList: new[] { LdapAttributeNames.PwdLastSet });
             var resp = session.Search(req);
             if (resp.Entries.Count == 0) return null;
-            var entry = resp.Entries[0];
-            if (!entry.Attributes.Contains(LdapAttributeNames.PwdLastSet)) return null;
-            if (!long.TryParse(GetFirstStringValueOrNull(entry, LdapAttributeNames.PwdLastSet), out pwdLastSetRaw))
+            if (!long.TryParse(GetFirstStringValueOrNull(resp.Entries[0], LdapAttributeNames.PwdLastSet), out var raw)
+                || raw <= 0)
                 return null;
+            return new DateTimeOffset(DateTime.FromFileTimeUtc(raw));
         }
         catch (Exception ex) when (ex is LdapException or DirectoryOperationException)
         {
-            _logger.LogWarning(ex, "pwdLastSet lookup failed for {UserDn}; skipping min-age precheck", userDn);
+            _logger.LogWarning(ex, "pwdLastSet lookup failed for {UserDn}; the directory enforces minPwdAge on the write", userDn);
             return null;
         }
-
-        // pwdLastSet=0 means "must change at next logon" — minPwdAge does not apply.
-        if (pwdLastSetRaw == 0) return null;
-
-        var lastSet = DateTime.FromFileTimeUtc(pwdLastSetRaw);
-        var elapsed = DateTime.UtcNow - lastSet;
-        if (elapsed < minPwdAge)
-        {
-            _logger.LogInformation(
-                "Change blocked by minPwdAge precheck: elapsed={Elapsed} minAge={MinAge} for {UserDn}",
-                elapsed, minPwdAge, userDn);
-            return new ApiErrorItem(ApiErrorCode.PasswordTooRecentlyChanged,
-                MessageFor(ApiErrorCode.PasswordTooRecentlyChanged));
-        }
-        return null;
     }
 
     private static string? GetFirstStringValueOrNull(SearchResultEntry entry, string attributeName)

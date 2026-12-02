@@ -526,7 +526,8 @@ Server error and success messages returned from the API. All keys are optional; 
 | `ErrorScorePassword` | Password zxcvbn score is below `MinimumScore`. |
 | `ErrorDistancePassword` | New password is too similar to the current one. |
 | `ErrorPwnedPassword` | Password found in HIBP breach database. |
-| `ErrorPasswordTooYoung` | AD minimum password age has not elapsed. |
+| `ErrorPasswordTooYoung` | Not returned by the directory adapters (debug provider only). See `ErrorPasswordTooRecentlyChanged`. |
+| `ErrorPasswordTooRecentlyChanged` | AD minimum password age has not elapsed (both Provider Modes). |
 | `ErrorRateLimitExceeded` | Built-in rate limiter (5 req / 5 min) triggered. |
 | `ErrorPwnedPasswordCheckFailed` | HIBP API was unreachable; change was blocked. |
 | `ErrorPortalLockout` | Portal lockout threshold reached; AD not contacted. |

@@ -41,6 +41,15 @@ ignored, and if it is `true` the portal logs a warning at startup. The installer
 before because the service account lacks the **Change Password** right, grant that right (see
 [`docs/AD-ServiceAccount-Setup.md`](docs/AD-ServiceAccount-Setup.md)).
 
+### Unreleased — one minimum-password-age message
+
+Both Provider Modes now apply the same minimum-password-age rule and return the same error. On a
+Windows (domain-joined) install, a change made too soon after the previous one now shows
+`ClientSettings:Alerts:ErrorPasswordTooRecentlyChanged`, not `ErrorPasswordTooYoung`. If you
+customised `ErrorPasswordTooYoung`, copy your text to `ErrorPasswordTooRecentlyChanged`.
+`EnforceMinimumPasswordAge: false` now also turns off the portal check on Windows; AD still rejects
+a too-early change on the write, and the user sees the same message.
+
 ### Unreleased — username helper text
 
 Configured `ClientSettings:ChangePasswordForm:UsernameHelpblock` and

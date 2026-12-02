@@ -184,29 +184,261 @@ Describe 'Sync-AppSettingsAgainstSchema: per-file backup + sync log' {
     }
 }
 
-Describe 'Resolve-ConfigSyncMode: hosting-mode aware resolution' {
-    It 'returns Merge when -Force regardless of mode' {
-        Resolve-ConfigSyncMode -Requested '' -Force $true -IsUpgrade $false -Interactive $false | Should -Be 'Merge'
+Describe 'Resolve-InstallPlan (#125)' {
+    BeforeAll {
+        # Installer defaults, as the param block declares them.
+        function New-PlanInput([hashtable] $Override = @{}) {
+            $p = @{
+                HostingMode = 'IIS'; Force = $false; Reconfigure = $false; ConfigSync = ''
+                HttpPort = 80; CertThumbprint = ''; PfxPath = ''; AllowSelfSignedCertificate = $true
+            }
+            foreach ($k in $Override.Keys) { $p[$k] = $Override[$k] }
+            $p
+        }
+        # A fresh, interactive machine: nothing installed, nothing on port 80.
+        function New-PlanState([hashtable] $Override = @{}) {
+            $s = @{
+                DefaultSiteExists = $false; SiteExists = $false; PoolExists = $false
+                LiveConfigExists = $false; CurrentVersion = 'unknown'; IncomingVersion = '2.1.0'
+                InputRedirected = $false; Port80ConflictSites = @(); AlternateHttpPort = $null
+            }
+            foreach ($k in $Override.Keys) { $s[$k] = $Override[$k] }
+            $s
+        }
+        function Get-Plan([hashtable] $Parameters = @{}, [hashtable] $State = @{}) {
+            Resolve-InstallPlan -Parameters (New-PlanInput $Parameters) -State (New-PlanState $State)
+        }
+        $script:Upgrade = @{ SiteExists = $true; PoolExists = $true; LiveConfigExists = $true; CurrentVersion = '2.0.0'; IncomingVersion = '2.1.0' }
     }
-    It 'returns None on a fresh non-interactive install' {
-        Resolve-ConfigSyncMode -Requested '' -Force $false -IsUpgrade $false -Interactive $false | Should -Be 'None'
+
+    Context 'hosting mode' {
+        It 'takes an explicit -HostingMode' {
+            (Get-Plan @{ HostingMode = 'Service' }).HostingMode | Should -Be 'Service'
+        }
+        It 'leaves the mode to the operator, defaulting to IIS, when a PassReset site exists' {
+            $plan = Get-Plan @{ HostingMode = '' } @{ DefaultSiteExists = $true }
+            $plan.HostingMode        | Should -BeNullOrEmpty
+            $plan.HostingModeDefault | Should -Be 'IIS'
+        }
+        It 'offers no default on a machine without a PassReset site' {
+            $plan = Get-Plan @{ HostingMode = '' }
+            $plan.HostingMode        | Should -BeNullOrEmpty
+            $plan.HostingModeDefault | Should -BeNullOrEmpty
+        }
     }
-    It 'honors an explicit -ConfigSync value' {
-        Resolve-ConfigSyncMode -Requested 'Diff' -Force $false -IsUpgrade $true -Interactive $true | Should -Be 'Diff'
+
+    Context 'fresh install vs upgrade' {
+        It 'fresh install: no backup, files mirrored, no confirmation' {
+            $plan = Get-Plan
+            $plan.InstallKind        | Should -Be 'Fresh'
+            $plan.ExistingSite       | Should -BeFalse
+            $plan.Backup             | Should -BeFalse
+            $plan.MirrorFiles        | Should -BeTrue
+            $plan.ConfirmUpgrade     | Should -BeFalse
+            $plan.ValidateLiveConfig | Should -BeFalse
+            $plan.IsReconfigure      | Should -BeFalse
+            $plan.IsDowngrade        | Should -BeFalse
+        }
+        It 'newer incoming version over an existing site is an upgrade that asks first' {
+            $plan = Get-Plan @{} $script:Upgrade
+            $plan.InstallKind        | Should -Be 'Upgrade'
+            $plan.ExistingSite       | Should -BeTrue
+            $plan.ExistingPool       | Should -BeTrue
+            $plan.Backup             | Should -BeTrue
+            $plan.MirrorFiles        | Should -BeTrue
+            $plan.ConfirmUpgrade     | Should -BeTrue
+            $plan.ValidateLiveConfig | Should -BeTrue
+        }
+        It '-Force skips the upgrade confirmation' {
+            (Get-Plan @{ Force = $true } $script:Upgrade).ConfirmUpgrade | Should -BeFalse
+        }
+        It 'same version is a reconfigure: no file mirror' {
+            $plan = Get-Plan @{} @{ SiteExists = $true; CurrentVersion = '2.1.0'; IncomingVersion = '2.1.0' }
+            $plan.InstallKind   | Should -Be 'Reconfigure'
+            $plan.IsReconfigure | Should -BeTrue
+            $plan.MirrorFiles   | Should -BeFalse
+        }
+        It '-Reconfigure forces reconfigure over a different version' {
+            $plan = Get-Plan @{ Reconfigure = $true } $script:Upgrade
+            $plan.InstallKind   | Should -Be 'Reconfigure'
+            $plan.MirrorFiles   | Should -BeFalse
+        }
+        It '-Reconfigure is ignored on a fresh install' {
+            $plan = Get-Plan @{ Reconfigure = $true }
+            $plan.IsReconfigure | Should -BeFalse
+            $plan.MirrorFiles   | Should -BeTrue
+        }
+        It 'older incoming version is a downgrade' {
+            $plan = Get-Plan @{} @{ SiteExists = $true; CurrentVersion = '2.2.0'; IncomingVersion = '2.1.0' }
+            $plan.InstallKind   | Should -Be 'Downgrade'
+            $plan.IsDowngrade   | Should -BeTrue
+            $plan.IsReconfigure | Should -BeFalse
+        }
+        It '-Reconfigure plus a downgrade keeps both flags (downgrade wins the label)' {
+            $plan = Get-Plan @{ Reconfigure = $true } @{ SiteExists = $true; CurrentVersion = '2.2.0'; IncomingVersion = '2.1.0' }
+            $plan.InstallKind   | Should -Be 'Downgrade'
+            $plan.IsDowngrade   | Should -BeTrue
+            $plan.IsReconfigure | Should -BeTrue
+        }
+        It 'an unreadable installed version is an upgrade' {
+            (Get-Plan @{} @{ SiteExists = $true; CurrentVersion = 'unknown' }).InstallKind | Should -Be 'Upgrade'
+        }
+        It 'does not validate the live config when the site exists but the file does not' {
+            (Get-Plan @{} @{ SiteExists = $true; LiveConfigExists = $false }).ValidateLiveConfig | Should -BeFalse
+        }
     }
-    It 'returns Merge on a non-interactive upgrade (Service/Console unattended)' {
-        Resolve-ConfigSyncMode -Requested '' -Force $false -IsUpgrade $true -Interactive $false | Should -Be 'Merge'
+
+    Context 'config sync mode (STAB-010/011, #24)' {
+        It 'returns Merge under -Force, even on a fresh install' {
+            (Get-Plan @{ Force = $true }).ConfigSyncMode | Should -Be 'Merge'
+        }
+        It 'returns None on a fresh install' {
+            (Get-Plan @{} @{ InputRedirected = $true }).ConfigSyncMode | Should -Be 'None'
+            (Get-Plan).ConfigSyncMode | Should -Be 'None'
+        }
+        It 'honors an explicit -ConfigSync value' {
+            (Get-Plan @{ ConfigSync = 'Diff' } $script:Upgrade).ConfigSyncMode | Should -Be 'Diff'
+        }
+        It 'returns Merge on an unattended upgrade (input redirected)' {
+            (Get-Plan @{} ($script:Upgrade + @{ InputRedirected = $true })).ConfigSyncMode | Should -Be 'Merge'
+        }
+        It 'leaves an interactive upgrade to the operator' {
+            (Get-Plan @{} $script:Upgrade).ConfigSyncMode | Should -Be 'Prompt'
+        }
+        It 'treats a live config without an IIS site as an upgrade (Service/Console)' {
+            $plan = Get-Plan @{ HostingMode = 'Service' } @{ LiveConfigExists = $true; InputRedirected = $true }
+            $plan.ConfigSyncMode | Should -Be 'Merge'
+            $plan.InstallKind    | Should -Be 'Fresh'
+        }
+    }
+
+    Context 'HTTP port (STAB-001)' {
+        It 'uses -HttpPort when positive and skips the port-80 check for other ports' {
+            $plan = Get-Plan @{ HttpPort = 8081 }
+            $plan.HttpPort         | Should -Be 8081
+            $plan.HttpPortConflict | Should -Be 'NotChecked'
+        }
+        It 'falls back to port 80 for the site when -HttpPort 0' {
+            (Get-Plan @{ HttpPort = 0 }).HttpPort | Should -Be 80
+        }
+        It 'port 80 free on a fresh install' {
+            (Get-Plan).HttpPortConflict | Should -Be 'Free'
+        }
+        It 'asks the operator when port 80 is taken by other sites' {
+            $plan = Get-Plan @{} @{ Port80ConflictSites = @('Default Web Site', 'Legacy', 'Default Web Site'); AlternateHttpPort = 8080 }
+            $plan.HttpPortConflict    | Should -Be 'Prompt'
+            $plan.Port80ConflictSites | Should -Be @('Default Web Site', 'Legacy')
+            $plan.AlternateHttpPort   | Should -Be 8080
+        }
+        It '-Force never stops a foreign site: uses the alternate port' {
+            $plan = Get-Plan @{ Force = $true } @{ Port80ConflictSites = @('Default Web Site'); AlternateHttpPort = 8081 }
+            $plan.HttpPortConflict  | Should -Be 'UseAlternate'
+            $plan.AlternateHttpPort | Should -Be 8081
+        }
+        It 'does not check port 80 on upgrade (the existing binding is kept)' {
+            (Get-Plan @{} ($script:Upgrade + @{ Port80ConflictSites = @('Default Web Site') })).HttpPortConflict | Should -Be 'NotChecked'
+        }
+    }
+
+    Context 'certificate and bindings' {
+        It 'IIS + thumbprint: HTTPS, keep the HTTP redirect binding' {
+            $plan = Get-Plan @{ CertThumbprint = 'ABC123' }
+            $plan.Certificate | Should -Be 'Thumbprint'
+            $plan.UseHttps    | Should -BeTrue
+            $plan.HttpBinding | Should -Be 'Ensure'
+        }
+        It 'IIS + thumbprint + -HttpPort 0: HTTPS only, remove HTTP bindings' {
+            (Get-Plan @{ CertThumbprint = 'ABC123'; HttpPort = 0 }).HttpBinding | Should -Be 'Remove'
+        }
+        It 'IIS without a cert: self-signed by default' {
+            $plan = Get-Plan
+            $plan.Certificate | Should -Be 'SelfSigned'
+            $plan.UseHttps    | Should -BeTrue
+        }
+        It 'IIS without a cert and self-signed disabled: no HTTPS, HTTP bindings untouched' {
+            $plan = Get-Plan @{ AllowSelfSignedCertificate = $false; HttpPort = 0 }
+            $plan.Certificate | Should -Be 'None'
+            $plan.UseHttps    | Should -BeFalse
+            $plan.HttpBinding | Should -Be 'None'
+        }
+        It 'IIS with only -PfxPath: no HTTPS binding (PFX is Service-mode only)' {
+            $plan = Get-Plan @{ PfxPath = 'C:\cert.pfx' }
+            $plan.Certificate | Should -Be 'None'
+            $plan.UseHttps    | Should -BeFalse
+        }
+        It 'Service with both -CertThumbprint and -PfxPath is an error' {
+            (Get-Plan @{ HostingMode = 'Service'; CertThumbprint = 'ABC'; PfxPath = 'C:\c.pfx' }).CertificateError |
+                Should -Be 'Specify either -CertThumbprint or -PfxPath, not both.'
+        }
+        It 'Service without a cert and self-signed disabled is an error' {
+            (Get-Plan @{ HostingMode = 'Service'; AllowSelfSignedCertificate = $false }).CertificateError |
+                Should -Be 'Service mode requires -CertThumbprint or -PfxPath (self-signed fallback disabled by -AllowSelfSignedCertificate:$false).'
+        }
+        It 'Service without a cert: self-signed' {
+            $plan = Get-Plan @{ HostingMode = 'Service' }
+            $plan.Certificate      | Should -Be 'SelfSigned'
+            $plan.CertificateError | Should -BeNullOrEmpty
+            $plan.UseHttps         | Should -BeTrue
+        }
+        It 'Service with -PfxPath: PFX, no thumbprint-based HTTPS' {
+            $plan = Get-Plan @{ HostingMode = 'Service'; PfxPath = 'C:\c.pfx' }
+            $plan.Certificate | Should -Be 'Pfx'
+            $plan.UseHttps    | Should -BeFalse
+        }
+        It 'Console never generates a certificate' {
+            (Get-Plan @{ HostingMode = 'Console' }).Certificate | Should -Be 'None'
+            (Get-Plan @{ HostingMode = 'Console'; CertThumbprint = 'ABC' }).UseHttps | Should -BeTrue
+        }
+    }
+
+    It 'resolves with only DefaultSiteExists known (the early, pre-detection call)' {
+        $plan = Resolve-InstallPlan -Parameters (New-PlanInput @{ HostingMode = 'Service' }) -State @{}
+        $plan.HostingMode | Should -Be 'Service'
+        $plan.Certificate | Should -Be 'SelfSigned'
+        $plan.InstallKind | Should -Be 'Fresh'
+    }
+
+    It 'is pure: never prompts and returns the same plan for the same input' {
+        Mock Read-Host { throw 'must not prompt' }
+        $a = Get-Plan @{} $script:Upgrade
+        $b = Get-Plan @{} $script:Upgrade
+        ($a | ConvertTo-Json -Compress) | Should -Be ($b | ConvertTo-Json -Compress)
+        Should -Invoke Read-Host -Times 0 -Exactly
     }
 }
 
-Describe 'Config sync runs for all hosting modes (de-gated from IIS block) [#24]' {
-    It 'invokes Sync/Drift after the IIS hosting block closes' {
-        $src   = Get-Content (Join-Path $PSScriptRoot 'Install-PassReset.ps1') -Raw
-        $lines = $src -split "`r?`n"
-        $iisClose = ($lines | Select-String -SimpleMatch '# ─── end IIS hosting block ───').LineNumber | Select-Object -First 1
-        $syncCall = ($lines | Select-String -SimpleMatch 'Sync-AppSettingsAgainstSchema').LineNumber | Select-Object -Last 1
-        $iisClose | Should -Not -BeNullOrEmpty -Because 'an end-marker comment must exist on the IIS block close'
-        $syncCall | Should -BeGreaterThan $iisClose -Because 'sync must run after the IIS block closes (all modes)'
+Describe 'Get-InstallMachineState: detection without IIS' {
+    BeforeEach {
+        $script:IISAvailable = $false
+        $script:dir = Join-Path ([IO.Path]::GetTempPath()) "ims-$(New-Guid)"
+        New-Item -ItemType Directory -Path $script:dir | Out-Null
+    }
+    AfterEach { Remove-Item $script:dir -Recurse -Force -EA SilentlyContinue }
+
+    It 'reports a live config, no site/pool, unknown versions, and skips the port scan' {
+        '{}' | Set-Content (Join-Path $script:dir 'appsettings.Production.json')
+        $state = Get-InstallMachineState -SiteName 'PassReset' -AppPoolName 'PassResetPool' `
+            -PhysicalPath $script:dir -WebExe (Join-Path $script:dir 'missing.exe') -HostingMode 'IIS'
+        $state.SiteExists          | Should -BeFalse
+        $state.PoolExists          | Should -BeFalse
+        $state.LiveConfigExists    | Should -BeTrue
+        $state.CurrentVersion      | Should -Be 'unknown'
+        $state.IncomingVersion     | Should -BeNullOrEmpty
+        @($state.Port80ConflictSites).Count | Should -Be 0
+        $state.AlternateHttpPort   | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Read-ConfigSyncChoice: operator answer when the plan says Prompt' {
+    It 'maps <Reply> to <Mode>' -TestCases @(
+        @{ Reply = 'r'; Mode = 'Review' }
+        @{ Reply = 'D'; Mode = 'Diff' }
+        @{ Reply = 's'; Mode = 'None' }
+        @{ Reply = 'm'; Mode = 'Merge' }
+        @{ Reply = '';  Mode = 'Merge' }
+    ) {
+        Mock Read-Host { $Reply }
+        Read-ConfigSyncChoice | Should -Be $Mode
     }
 }
 
@@ -222,8 +454,11 @@ Describe 'Service/Console upgrade path syncs config (behavioral) [#24]' {
     AfterEach { Remove-Item $script:dir -Recurse -Force -EA SilentlyContinue }
 
     It 'a Service-mode unattended upgrade resolves to Merge and adds defaults' {
-        # Service/Console have $siteExists=$false; presence of live config => upgrade.
-        $mode = Resolve-ConfigSyncMode -Requested '' -Force $false -IsUpgrade (Test-Path $script:cfg) -Interactive $false
+        # Service/Console have no IIS site; presence of live config => upgrade.
+        $plan = Resolve-InstallPlan `
+            -Parameters @{ HostingMode = 'Service'; Force = $false; ConfigSync = ''; HttpPort = 80 } `
+            -State @{ SiteExists = $false; LiveConfigExists = (Test-Path $script:cfg); InputRedirected = $true }
+        $mode = $plan.ConfigSyncMode
         $mode | Should -Be 'Merge'
         Sync-AppSettingsAgainstSchema -SchemaPath $script:RealSchema -ConfigPath $script:cfg -Mode $mode
         $after = Get-Content $script:cfg -Raw | ConvertFrom-Json
@@ -290,23 +525,100 @@ Describe 'Install-PassReset: Test-HttpsBinding' {
     }
 }
 
-Describe 'STAB-018 / #34 post-deploy health contract' {
+Describe 'Invoke-PostDeployVerification (STAB-018/019/024, #126)' {
     BeforeAll {
-        $script:InstallerPath = Join-Path $PSScriptRoot 'Install-PassReset.ps1'
-        $script:InstallerText = Get-Content -Raw -Path $script:InstallerPath
+        $script:HealthyBody  = '{"status":"healthy","checks":{"ad":{"status":"healthy"}}}'
+        $script:DegradedBody = '{"status":"degraded","checks":{}}'
+        function New-FakeResponse([int] $StatusCode, [string] $Content = '') {
+            [pscustomobject]@{ StatusCode = $StatusCode; Content = $Content }
+        }
+    }
+    BeforeEach {
+        # The verifier waits before every attempt; keep the suite fast.
+        Mock Start-Sleep { }
+        $script:Calls = [System.Collections.Generic.List[object]]::new()
     }
 
-    It 'treats HTTP 200 from /api/health as deployment success' {
-        $script:InstallerText | Should -Match '\$lastHealth\.StatusCode -eq 200'
+    It 'healthy: succeeds on the first attempt when every endpoint answers 200 and status is healthy' {
+        $invoker = { param($Uri, $RequestArgs) $script:Calls.Add($Uri); New-FakeResponse 200 $script:HealthyBody }
+        $r = Invoke-PostDeployVerification -BaseUrl 'http://host01:80' -AdditionalPaths '/api/password' -HttpInvoker $invoker
+        $r.Ok         | Should -BeTrue
+        $r.Attempts   | Should -Be 1
+        $r.LastHealth.Content | Should -Be $script:HealthyBody
+        $script:Calls | Should -Be @('http://host01:80/api/health', 'http://host01:80/api/password')
     }
 
-    It 'queries the /api/health endpoint during post-deploy verification' {
-        $script:InstallerText | Should -Match '/api/health'
+    It 'waits 2 seconds before each attempt' {
+        $invoker = { param($Uri, $RequestArgs) New-FakeResponse 200 $script:HealthyBody }
+        Invoke-PostDeployVerification -BaseUrl 'http://host01:80' -HttpInvoker $invoker | Out-Null
+        Should -Invoke Start-Sleep -Times 1 -Exactly -ParameterFilter { $Seconds -eq 2 }
     }
 
-    It 'hard-fails the install when the health check never returns 200' {
-        $script:InstallerText | Should -Match 'Post-deploy health check failed'
-        $script:InstallerText | Should -Match 'exit 1'
+    It 'unhealthy status code: fails after MaxAttempts when /api/health keeps answering 503' {
+        $invoker = { param($Uri, $RequestArgs) $script:Calls.Add($Uri); New-FakeResponse 503 $script:HealthyBody }
+        $r = Invoke-PostDeployVerification -BaseUrl 'http://host01:80' -MaxAttempts 3 -HttpInvoker $invoker
+        $r.Ok       | Should -BeFalse
+        $r.Attempts | Should -Be 3
+        $script:Calls.Count | Should -Be 3
+    }
+
+    It 'unhealthy status code on an additional endpoint fails the attempt' {
+        $invoker = {
+            param($Uri, $RequestArgs)
+            if ($Uri -like '*/api/password') { New-FakeResponse 500 } else { New-FakeResponse 200 $script:HealthyBody }
+        }
+        $r = Invoke-PostDeployVerification -BaseUrl 'http://host01:80' -AdditionalPaths '/api/password' -MaxAttempts 2 -HttpInvoker $invoker
+        $r.Ok | Should -BeFalse
+    }
+
+    It 'unhealthy aggregate: a 200 with status degraded is not success' {
+        $invoker = { param($Uri, $RequestArgs) New-FakeResponse 200 $script:DegradedBody }
+        $r = Invoke-PostDeployVerification -BaseUrl 'http://host01:80' -MaxAttempts 2 -HttpInvoker $invoker
+        $r.Ok | Should -BeFalse
+        $r.LastHealth.Content | Should -Be $script:DegradedBody
+    }
+
+    It 'timeout/retry: warns per failed attempt and succeeds once the app answers' {
+        $invoker = {
+            param($Uri, $RequestArgs)
+            $script:Calls.Add($Uri)
+            if ($script:Calls.Count -le 2) { throw 'The request was canceled due to the configured HttpClient.Timeout of 5 seconds elapsing.' }
+            New-FakeResponse 200 $script:HealthyBody
+        }
+        $r = Invoke-PostDeployVerification -BaseUrl 'http://host01:80' -HttpInvoker $invoker -WarningVariable w 3>$null
+        $r.Ok       | Should -BeTrue
+        $r.Attempts | Should -Be 3
+        @($w).Count | Should -Be 2
+        "$($w[0])"  | Should -Match '^Attempt 1/10: The request was canceled'
+        "$($w[1])"  | Should -Match '^Attempt 2/10: '
+    }
+
+    It 'unreachable host: fails after MaxAttempts with no response and one warning per attempt' {
+        $invoker = { param($Uri, $RequestArgs) throw 'No such host is known. (nohost:443)' }
+        $r = Invoke-PostDeployVerification -BaseUrl 'https://nohost:443' -MaxAttempts 4 -HttpInvoker $invoker -WarningVariable w 3>$null
+        $r.Ok         | Should -BeFalse
+        $r.Attempts   | Should -Be 4
+        $r.LastHealth | Should -BeNullOrEmpty
+        @($w).Count   | Should -Be 4
+        "$($w[3])"    | Should -Be 'Attempt 4/4: No such host is known. (nohost:443)'
+    }
+
+    # STAB-028: the probe is a health check, not a cert-trust test.
+    It 'skips certificate validation for an https base URL' {
+        $seen = [System.Collections.Generic.List[hashtable]]::new()
+        $invoker = { param($Uri, $RequestArgs) $seen.Add($RequestArgs); New-FakeResponse 200 $script:HealthyBody }
+        Invoke-PostDeployVerification -BaseUrl 'https://host01:443' -HttpInvoker $invoker | Out-Null
+        $seen[0].SkipCertificateCheck | Should -BeTrue
+        $seen[0].TimeoutSec           | Should -Be 5
+        $seen[0].UseBasicParsing      | Should -BeTrue
+        $seen[0].ErrorAction          | Should -Be 'Stop'
+    }
+
+    It 'keeps certificate validation flags off for an http base URL' {
+        $seen = [System.Collections.Generic.List[hashtable]]::new()
+        $invoker = { param($Uri, $RequestArgs) $seen.Add($RequestArgs); New-FakeResponse 200 $script:HealthyBody }
+        Invoke-PostDeployVerification -BaseUrl 'http://host01:80' -HttpInvoker $invoker | Out-Null
+        $seen[0].ContainsKey('SkipCertificateCheck') | Should -BeFalse
     }
 }
 
@@ -378,43 +690,6 @@ Describe 'editorconfig: ps1 encoding policy' {
         $ec = Get-Content (Join-Path $repo '.editorconfig') -Raw
         $ec | Should -Match '\[\*\.\{ps1[^\]]*\}\]'
         $ec | Should -Match 'charset = utf-8'
-    }
-}
-
-Describe 'Install-PassReset: STAB-001 HTTP redirect binding uses resolved port' {
-    BeforeAll {
-        $scriptPath = "$PSScriptRoot/Install-PassReset.ps1"
-        $tokens = $null; $errs = $null
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
-            $scriptPath, [ref]$tokens, [ref]$errs)
-        # STAB-023: HTTP redirect binding is now created via $site.Bindings.Add(...) on the
-        # live ServerManager object. Isolate the InvokeMemberExpression for Bindings.Add
-        # whose first argument is an http binding-information string ("*:<port>:").
-        $httpBindingCalls = $ast.FindAll({
-            param($n)
-            $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
-            $n.Member.Extent.Text -eq 'Add' -and
-            $n.Expression.Extent.Text -match 'Bindings$' -and
-            $n.Extent.Text -match "'http'"
-        }, $true)
-        $script:HttpBindingText = ($httpBindingCalls | ForEach-Object { $_.Extent.Text }) -join "`n"
-    }
-
-    It 'creates the retained HTTP binding on $selectedHttpPort' {
-        # Accept both $selectedHttpPort and ${selectedHttpPort} (brace-delimited) forms.
-        $script:HttpBindingText | Should -Match '\$\{?selectedHttpPort\}?'
-    }
-
-    It 'does not bind the original $HttpPort param when creating the retained HTTP binding' {
-        # $HttpPort or ${HttpPort}, but NOT $selectedHttpPort (negative lookbehind on "selected").
-        $script:HttpBindingText | Should -Not -Match '\$\{?HttpPort\}?'
-    }
-}
-
-Describe 'Install-PassReset: STAB-001 HTTPS-only removal guard intact' {
-    It 'keeps the -HttpPort 0 removal branch guarded by $HttpPort -le 0' {
-        $src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw
-        $src | Should -Match 'if \(\$CertThumbprint -and \$HttpPort -le 0\)'
     }
 }
 
@@ -520,16 +795,6 @@ Describe 'Install-PassReset: Get-DoneBannerMessage' {
     }
 }
 
-Describe 'Install-PassReset: Done banner wiring' {
-    BeforeAll { $script:Src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw }
-    It 'Done block calls Get-DoneBannerMessage' {
-        $script:Src | Should -Match 'Get-DoneBannerMessage -BackupPath \$backupPath -IsReconfigure \$isReconfigure'
-    }
-    It 'no longer prints an unconditional upgraded banner inside a bare if ($backupPath)' {
-        $script:Src | Should -Not -Match "Write-Host '  PassReset upgraded successfully\.'"
-    }
-}
-
 Describe 'Install-PassReset: -Reconfigure parameter' {
     BeforeAll {
         $t = $null; $e = $null
@@ -596,37 +861,6 @@ Describe 'Install-PassReset: Get-HealthFailureDiagnostics' {
     It 'mentions binding/port checks' { $script:Diag | Should -Match '(?i)binding' }
 }
 
-Describe 'Install-PassReset: health host-header wiring' {
-    BeforeAll { $script:Src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw }
-    It 'derives $hostHeader from a binding via Resolve-HealthHostHeader' {
-        $script:Src | Should -Match 'Resolve-HealthHostHeader'
-    }
-    It 'passes COMPUTERNAME as the fallback to the resolver' {
-        $script:Src | Should -Match 'Resolve-HealthHostHeader[^\r\n]*-Fallback[^\r\n]*COMPUTERNAME'
-    }
-}
-
-Describe 'Install-PassReset: health block validation wiring' {
-    BeforeAll { $script:Src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw }
-    It 'gates success on Test-HealthResponseHealthy, not just StatusCode 200' {
-        $script:Src | Should -Match 'Test-HealthResponseHealthy'
-    }
-    It 'emits Get-HealthFailureDiagnostics on failure' {
-        $script:Src | Should -Match 'Get-HealthFailureDiagnostics'
-    }
-    It 'still exits 1 on final failure' {
-        $script:Src | Should -Match 'exit 1'
-    }
-    It 'still bypasses under -SkipHealthCheck' {
-        $script:Src | Should -Match 'if \(-not \$SkipHealthCheck\)'
-    }
-    # STAB-028: the post-deploy probe is a health check, not a cert-trust test — it must
-    # skip cert validation for HTTPS so a CN/SAN mismatch does not fail a healthy deploy.
-    It 'skips certificate validation on the HTTPS post-deploy probe' {
-        $script:Src | Should -Match 'SkipCertificateCheck'
-    }
-}
-
 Describe 'Install-PassReset: EnableHttpsRedirect check reads the final config [STAB-027]' {
     BeforeAll { $script:Src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw }
     # The recommendation must run AFTER section 7 writes the starter config and 9b syncs it,
@@ -639,25 +873,12 @@ Describe 'Install-PassReset: EnableHttpsRedirect check reads the final config [S
     }
 }
 
-Describe 'Install-PassReset: non-IIS post-deploy reporting' {
-    BeforeAll { $script:Src = Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw }
-    It 'Service mode references the health endpoint for verification' {
-        $script:Src | Should -Match "(?s)HostingMode -eq 'Service'.*api/health"
-    }
-    It 'Console mode prints a health verification note' {
-        $script:Src | Should -Match "(?s)HostingMode -eq 'Console'.*health"
-    }
-}
-
 Describe 'Install-PassReset: STAB-019 regression guards' {
     It 'a healthy 200 body is accepted (happy path preserved)' {
         Test-HealthResponseHealthy -HealthJson '{"status":"healthy","checks":{"ad":{"status":"healthy"}}}' | Should -BeTrue
     }
     It 'host-header wildcard binding falls back to COMPUTERNAME (no behavior change for default installs)' {
         Resolve-HealthHostHeader -BindingInformation '*:443:' -Fallback 'DEFAULT' | Should -Be 'DEFAULT'
-    }
-    It 'health block still wrapped by -SkipHealthCheck guard' {
-        (Get-Content "$PSScriptRoot/Install-PassReset.ps1" -Raw) | Should -Match 'if \(-not \$SkipHealthCheck\)'
     }
 }
 
@@ -688,10 +909,441 @@ Describe 'Install-PassReset: Sites.Add uses the (name, physicalPath, int port) o
     # The 3-string form Sites.Add(name, "*:port:", physicalPath) does NOT exist; PowerShell
     # resolved it to Add(name, physicalPath, int port) and threw "Cannot convert ...
     # 'C:\inetpub\PassReset' ... to type System.Int32". The [int] cast pins the right overload.
+    # The real-IIS adapter (New-IisServerManagerAdapter.CreateSite) owns the call; the
+    # in-memory fake cannot see .NET overload resolution, so this stays a source check.
     It 'casts the port argument to [int] so the correct overload is selected' {
-        $script:Src | Should -Match '\$sm\.Sites\.Add\(\$SiteName,\s*\$PhysicalPath,\s*\[int\]\$selectedHttpPort\)'
+        $script:Src | Should -Match '\$sm\.Sites\.Add\(\$Name,\s*\$PhysicalPath,\s*\[int\]\$Port\)'
     }
     It 'does not pass a "*:port:" binding string as a positional arg to Sites.Add' {
-        $script:Src | Should -Not -Match '\$sm\.Sites\.Add\(\$SiteName,\s*"\*:'
+        $script:Src | Should -Not -Match '\$sm\.Sites\.Add\(\$\w+,\s*"\*:'
+    }
+}
+
+Describe 'IIS seam: step executors against the in-memory fake (#127)' {
+    BeforeAll {
+        function New-FakeIisAdapter {
+            <#
+                In-memory adapter for the IIS seam: the same operations and results as
+                New-IisServerManagerAdapter (see the seam comment in Install-PassReset.ps1),
+                over plain hashtables. .State.Pools / .State.Sites hold what IIS would hold.
+                Arrange helpers: AddPool(name, props), AddSite(name, props). A pool or site
+                with FailStart / FailStop set misbehaves like a crashing worker / a refusing
+                IIS. Operations on a missing pool/site throw like a null ServerManager indexer.
+            #>
+            $state    = @{ Pools = @{}; Sites = @{} }
+            $nullCall = 'You cannot call a method on a null-valued expression.'
+
+            $addPool = {
+                param([string] $Name, [hashtable] $Props = @{})
+                $pool = @{
+                    Name = $Name; State = 'Started'; ManagedRuntimeVersion = 'v4.0'
+                    Enable32BitAppOnWin64 = $true; StartMode = 'OnDemand'; AutoStart = $false
+                    IdentityType = 'ApplicationPoolIdentity'; UserName = ''; Password = $null
+                    EnvVars = @{}; FailStart = $false; FailStop = $false
+                }
+                foreach ($k in $Props.Keys) { $pool[$k] = $Props[$k] }
+                $state.Pools[$Name] = $pool
+            }.GetNewClosure()
+            $addSite = {
+                param([string] $Name, [hashtable] $Props = @{})
+                $site = @{
+                    Name = $Name; State = 'Started'; PhysicalPath = ''; AppPool = 'DefaultAppPool'
+                    Bindings = @(); FailStart = $false; FailStop = $false
+                }
+                foreach ($k in $Props.Keys) { $site[$k] = $Props[$k] }
+                $state.Sites[$Name] = $site
+            }.GetNewClosure()
+            $setState = {
+                param($Item, [string] $To)
+                if ($null -eq $Item) { throw $nullCall }
+                if ($To -eq 'Stopped' -and $Item.FailStop) { throw 'The object identifier does not represent a valid object.' }
+                $Item.State = if ($To -eq 'Started' -and $Item.FailStart) { 'Stopped' } else { $To }
+            }.GetNewClosure()
+
+            [pscustomobject]@{
+                State   = $state
+                AddPool = $addPool
+                AddSite = $addSite
+
+                PoolExists   = { param([string] $Name) $state.Pools.ContainsKey($Name) }.GetNewClosure()
+                SiteExists   = { param([string] $Name) $state.Sites.ContainsKey($Name) }.GetNewClosure()
+                GetPoolState = { param([string] $Name) if ($state.Pools.ContainsKey($Name)) { $state.Pools[$Name].State } else { 'Missing' } }.GetNewClosure()
+                GetSiteState = { param([string] $Name) if ($state.Sites.ContainsKey($Name)) { $state.Sites[$Name].State } else { 'Missing' } }.GetNewClosure()
+                GetPoolIdentity = {
+                    param([string] $Name)
+                    if (-not $state.Pools.ContainsKey($Name)) { return $null }
+                    $p = $state.Pools[$Name]
+                    $user = if ($p.IdentityType -eq 'SpecificUser') { $p.UserName } else { $null }
+                    [pscustomobject]@{ IdentityType = $p.IdentityType; UserName = $user }
+                }.GetNewClosure()
+                GetSiteBindings = {
+                    param([string] $SiteName)
+                    if (-not $state.Sites.ContainsKey($SiteName)) { return @() }
+                    @($state.Sites[$SiteName].Bindings | ForEach-Object {
+                        [pscustomobject]@{ Protocol = $_.Protocol; BindingInformation = $_.BindingInformation }
+                    })
+                }.GetNewClosure()
+                StartPool = { param([string] $Name) & $setState $state.Pools[$Name] 'Started' }.GetNewClosure()
+                StopPool  = { param([string] $Name) & $setState $state.Pools[$Name] 'Stopped' }.GetNewClosure()
+                StartSite = { param([string] $Name) & $setState $state.Sites[$Name] 'Started' }.GetNewClosure()
+                StopSite  = { param([string] $Name) & $setState $state.Sites[$Name] 'Stopped' }.GetNewClosure()
+                ConfigurePool = {
+                    param([string] $Name, [hashtable] $Identity)
+                    $created = -not $state.Pools.ContainsKey($Name)
+                    if ($created) { & $addPool $Name }
+                    $p = $state.Pools[$Name]
+                    $p.ManagedRuntimeVersion = ''
+                    $p.Enable32BitAppOnWin64 = $false
+                    $p.StartMode             = 'AlwaysRunning'
+                    $p.AutoStart             = $true
+                    switch ($Identity.Mode) {
+                        'SpecificUser' {
+                            $p.IdentityType = 'SpecificUser'
+                            $p.UserName     = $Identity.UserName
+                            $p.Password     = [System.Net.NetworkCredential]::new('', $Identity.Password).Password
+                        }
+                        'ApplicationPoolIdentity' { $p.IdentityType = 'ApplicationPoolIdentity' }
+                    }
+                    [pscustomobject]@{ Created = $created }
+                }.GetNewClosure()
+                CreateSite = {
+                    param([string] $Name, [string] $PhysicalPath, [int] $Port, [string] $AppPoolName)
+                    if ($state.Sites.ContainsKey($Name)) { throw "Cannot add duplicate collection entry of type 'site' with unique key attribute 'name' set to '$Name'" }
+                    & $addSite $Name @{ PhysicalPath = $PhysicalPath; AppPool = $AppPoolName; Bindings = @(@{ Protocol = 'http'; BindingInformation = "*:${Port}:" }) }
+                }.GetNewClosure()
+                UpdateSite = {
+                    param([string] $Name, [string] $PhysicalPath, [string] $AppPoolName)
+                    $site = $state.Sites[$Name]
+                    if ($null -eq $site) { throw $nullCall }
+                    $site.AppPool      = $AppPoolName
+                    $site.PhysicalPath = $PhysicalPath
+                }.GetNewClosure()
+                SetHttpsBinding = {
+                    param([string] $SiteName, [int] $Port, [byte[]] $CertHash)
+                    $site = $state.Sites[$SiteName]
+                    $keep = @($site.Bindings | Where-Object { -not ($_.Protocol -eq 'https' -and $_.BindingInformation -match ":${Port}:") })
+                    $site.Bindings = $keep + @(@{ Protocol = 'https'; BindingInformation = "*:${Port}:"; CertHash = $CertHash; Store = 'My' })
+                }.GetNewClosure()
+                RemoveHttpBindings = {
+                    param([string] $SiteName)
+                    $site = $state.Sites[$SiteName]
+                    $http = @($site.Bindings | Where-Object { $_.Protocol -eq 'http' })
+                    $site.Bindings = @($site.Bindings | Where-Object { $_.Protocol -ne 'http' })
+                    $http.Count
+                }.GetNewClosure()
+                EnsureHttpBinding = {
+                    param([string] $SiteName, [int] $Port)
+                    $site = $state.Sites[$SiteName]
+                    $existing = @($site.Bindings | Where-Object { $_.Protocol -eq 'http' -and $_.BindingInformation -match ":${Port}:" })
+                    if ($existing.Count -gt 0) { return $false }
+                    $site.Bindings = @($site.Bindings) + @(@{ Protocol = 'http'; BindingInformation = "*:${Port}:" })
+                    $true
+                }.GetNewClosure()
+                SetPoolEnvVar = {
+                    param([string] $PoolName, [string] $VarName, [SecureString] $SecureValue)
+                    if (-not $state.Pools.ContainsKey($PoolName)) { return 'PoolMissing' }
+                    $vars = $state.Pools[$PoolName].EnvVars
+                    if ($vars.ContainsKey($VarName)) { return 'AlreadySet' }
+                    $vars[$VarName] = [System.Net.NetworkCredential]::new('', $SecureValue).Password
+                    'Set'
+                }.GetNewClosure()
+                RemoveSiteAndPool = {
+                    param([string] $SiteName, [string] $PoolName)
+                    $state.Sites.Remove($SiteName)
+                    $state.Pools.Remove($PoolName)
+                }.GetNewClosure()
+            }
+        }
+
+        function New-StepPlan([hashtable] $Parameters = @{}, [hashtable] $State = @{}) {
+            $p = @{ HostingMode = 'IIS'; Force = $false; Reconfigure = $false; ConfigSync = ''; HttpPort = 80
+                    CertThumbprint = 'NEWTHUMB'; PfxPath = ''; AllowSelfSignedCertificate = $true }
+            foreach ($k in $Parameters.Keys) { $p[$k] = $Parameters[$k] }
+            $s = @{ SiteExists = $false; PoolExists = $false; LiveConfigExists = $false; CurrentVersion = 'unknown'
+                    IncomingVersion = '2.1.0'; InputRedirected = $true; Port80ConflictSites = @(); AlternateHttpPort = $null }
+            foreach ($k in $State.Keys) { $s[$k] = $State[$k] }
+            Resolve-InstallPlan -Parameters $p -State $s
+        }
+
+        function Get-Binding($Fake, [string] $Protocol) {
+            @($Fake.State.Sites['PassReset'].Bindings | Where-Object { $_.Protocol -eq $Protocol })
+        }
+
+        $script:Cert = [pscustomobject]@{ Thumbprint = 'NEWTHUMB' } |
+            Add-Member -MemberType ScriptMethod -Name GetCertHash -Value { , ([byte[]](1, 2, 3)) } -PassThru
+        # A SecureString without ConvertTo-SecureString -AsPlainText (PSScriptAnalyzer).
+        function New-TestSecret([string] $Text) { [System.Net.NetworkCredential]::new('', $Text).SecurePassword }
+        $script:Site = @{ SiteName = 'PassReset'; PhysicalPath = 'C:\inetpub\PassReset'; AppPoolName = 'PassResetPool' }
+    }
+
+    BeforeEach {
+        $script:Fake = New-FakeIisAdapter
+        $script:StoppedForeignSites = @()
+        Mock Write-Ok   { }
+        Mock Write-Warn { }
+        Mock Write-Step { }
+        Mock Write-Host { }
+        Mock Start-Sleep { }
+        Mock Abort { throw "ABORT: $Msg" }
+    }
+
+    Context 'fresh install' {
+        It 'creates the pool, the site on :80 and an HTTPS binding from the plan' {
+            $fake = $script:Fake
+            $plan = New-StepPlan
+            Stop-PassResetIisForUpgrade -Plan $plan -Iis $fake -SiteName 'PassReset' -AppPoolName 'PassResetPool'
+            $id   = Invoke-IisAppPoolStep -Plan $plan -Iis $fake -AppPoolName 'PassResetPool'
+            $port = Invoke-IisHttpPortStep -Plan $plan -Iis $fake
+            Invoke-IisSiteStep -Plan $plan -Iis $fake @script:Site -HttpPort $port
+            Invoke-IisBindingStep -Plan $plan -Iis $fake -SiteName 'PassReset' -HttpsPort 443 -HttpPort $port -Certificate $script:Cert -CertThumbprint 'NEWTHUMB'
+            Start-PassResetPoolAndSite -Iis $fake -AppPoolName 'PassResetPool' -SiteName 'PassReset'
+
+            $pool = $fake.State.Pools['PassResetPool']
+            $pool.ManagedRuntimeVersion | Should -Be ''
+            $pool.Enable32BitAppOnWin64 | Should -BeFalse
+            $pool.StartMode             | Should -Be 'AlwaysRunning'
+            $pool.AutoStart             | Should -BeTrue
+            $pool.IdentityType          | Should -Be 'ApplicationPoolIdentity'
+            $pool.State                 | Should -Be 'Started'
+            $id.ExistingIdentityType    | Should -BeNullOrEmpty
+
+            $site = $fake.State.Sites['PassReset']
+            $site.PhysicalPath | Should -Be 'C:\inetpub\PassReset'
+            $site.AppPool      | Should -Be 'PassResetPool'
+            $site.State        | Should -Be 'Started'
+            $port              | Should -Be 80
+            @(Get-Binding $fake 'http').BindingInformation | Should -Be @('*:80:')
+            $https = @(Get-Binding $fake 'https')
+            $https.Count                 | Should -Be 1
+            $https[0].BindingInformation | Should -Be '*:443:'
+            $https[0].CertHash           | Should -Be @(1, 2, 3)
+            $https[0].Store              | Should -Be 'My'
+
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'Created app pool PassResetPool' } -Times 1 -Exactly
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'App pool identity: ApplicationPoolIdentity (new pool default)' } -Times 1 -Exactly
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'Port 80 is free' } -Times 1 -Exactly
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'Created site PassReset (HTTP :80 placeholder)' } -Times 1 -Exactly
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'HTTPS binding configured on port 443' } -Times 1 -Exactly
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'HTTP :80 binding present (HTTP→HTTPS redirect active)' } -Times 1 -Exactly
+        }
+
+        It 'the binding snapshot feeds the HTTPS verification' {
+            $fake = $script:Fake
+            $plan = New-StepPlan
+            Invoke-IisSiteStep -Plan $plan -Iis $fake @script:Site -HttpPort 80
+            Invoke-IisBindingStep -Plan $plan -Iis $fake -SiteName 'PassReset' -HttpsPort 443 -HttpPort 80 -Certificate $script:Cert
+            $snapshot = @(& $fake.GetSiteBindings 'PassReset') | ForEach-Object {
+                [pscustomobject]@{ protocol = $_.Protocol; bindingInformation = $_.BindingInformation }
+            }
+            (Test-HttpsBinding -Bindings @($snapshot) -HttpsPort 443).HasHttps | Should -BeTrue
+        }
+
+        It 'explicit identity: the pool runs as the supplied account' {
+            $fake = $script:Fake
+            $plan = New-StepPlan
+            $secret = New-TestSecret 'P@ss'
+            Invoke-IisAppPoolStep -Plan $plan -Iis $fake -AppPoolName 'PassResetPool' -AppPoolIdentity 'CORP\svc' -AppPoolPassword $secret | Out-Null
+            $pool = $fake.State.Pools['PassResetPool']
+            $pool.IdentityType | Should -Be 'SpecificUser'
+            $pool.UserName     | Should -Be 'CORP\svc'
+            $pool.Password     | Should -Be 'P@ss'
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'App pool identity: CORP\svc (explicit override)' } -Times 1 -Exactly
+        }
+
+        It 'explicit identity without a password aborts before IIS is changed' {
+            $fake = $script:Fake
+            $plan = New-StepPlan
+            { Invoke-IisAppPoolStep -Plan $plan -Iis $fake -AppPoolName 'PassResetPool' -AppPoolIdentity 'CORP\svc' } |
+                Should -Throw 'ABORT: AppPoolPassword must be supplied*'
+            $fake.State.Pools.Count | Should -Be 0
+            # Same output as before #127: the pool was announced, then the abort.
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'Created app pool PassResetPool' } -Times 1 -Exactly
+        }
+
+        It 'no certificate: warns, leaves the HTTP binding alone' {
+            $fake = $script:Fake
+            $plan = New-StepPlan @{ CertThumbprint = ''; AllowSelfSignedCertificate = $false }
+            Invoke-IisSiteStep -Plan $plan -Iis $fake @script:Site -HttpPort 80
+            Invoke-IisBindingStep -Plan $plan -Iis $fake -SiteName 'PassReset' -HttpsPort 443 -HttpPort 80
+            @(Get-Binding $fake 'https').Count | Should -Be 0
+            @(Get-Binding $fake 'http').BindingInformation | Should -Be @('*:80:')
+            Should -Invoke Write-Warn -ParameterFilter { $Msg -like 'No certificate thumbprint supplied*' } -Times 1 -Exactly
+        }
+
+        It 'certificate not in the store: warns, no HTTPS binding, HTTP redirect binding still ensured' {
+            $fake = $script:Fake
+            $plan = New-StepPlan @{ CertThumbprint = 'NOPE' }
+            Invoke-IisSiteStep -Plan $plan -Iis $fake @script:Site -HttpPort 80
+            Invoke-IisBindingStep -Plan $plan -Iis $fake -SiteName 'PassReset' -HttpsPort 443 -HttpPort 80 -Certificate $null -CertThumbprint 'NOPE'
+            @(Get-Binding $fake 'https').Count | Should -Be 0
+            Should -Invoke Write-Warn -ParameterFilter { $Msg -eq 'Certificate with thumbprint NOPE not found in LocalMachine\My — skipping HTTPS binding.' } -Times 1 -Exactly
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -like 'HTTP :80 binding present*' } -Times 1 -Exactly
+        }
+
+        It 'HTTPS-only (-HttpPort 0): the site starts on :80, then every HTTP binding is removed' {
+            $fake = $script:Fake
+            $plan = New-StepPlan @{ HttpPort = 0 }
+            $port = Invoke-IisHttpPortStep -Plan $plan -Iis $fake
+            Invoke-IisSiteStep -Plan $plan -Iis $fake @script:Site -HttpPort $port
+            Invoke-IisBindingStep -Plan $plan -Iis $fake -SiteName 'PassReset' -HttpsPort 443 -HttpPort $port -Certificate $script:Cert
+            @(Get-Binding $fake 'http').Count  | Should -Be 0
+            @(Get-Binding $fake 'https').Count | Should -Be 1
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'Removed HTTP binding (HTTPS-only mode: -HttpPort 0)' } -Times 1 -Exactly
+        }
+    }
+
+    Context 'port 80 taken by another site (STAB-001)' {
+        BeforeEach {
+            & $script:Fake.AddSite 'Default Web Site' @{ Bindings = @(@{ Protocol = 'http'; BindingInformation = '*:80:' }) }
+        }
+
+        It '-Force uses the alternate port for the site AND the redirect binding, never port 80' {
+            $fake = $script:Fake
+            $plan = New-StepPlan @{ Force = $true } @{ Port80ConflictSites = @('Default Web Site'); AlternateHttpPort = 8081 }
+            $port = Invoke-IisHttpPortStep -Plan $plan -Iis $fake
+            Invoke-IisSiteStep -Plan $plan -Iis $fake @script:Site -HttpPort $port
+            Invoke-IisBindingStep -Plan $plan -Iis $fake -SiteName 'PassReset' -HttpsPort 443 -HttpPort $port -Certificate $script:Cert
+            $port | Should -Be 8081
+            @(Get-Binding $fake 'http').BindingInformation | Should -Be @('*:8081:')
+            $fake.State.Sites['Default Web Site'].State | Should -Be 'Started'
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq '-Force specified - port 80 in use, defaulting to alternate port 8081' } -Times 1 -Exactly
+        }
+
+        It '-Force aborts when no alternate port is free' {
+            $plan = New-StepPlan @{ Force = $true } @{ Port80ConflictSites = @('Default Web Site') }
+            { Invoke-IisHttpPortStep -Plan $plan -Iis $script:Fake } | Should -Throw 'ABORT: -Force: ports 80 and 8080-8090 all in use*'
+        }
+
+        It 'operator picks [1]: stops the foreign site, keeps port 80, and Abort would restart it' {
+            $fake = $script:Fake
+            Mock Read-Host { '1' }
+            $plan = New-StepPlan @{} @{ Port80ConflictSites = @('Default Web Site'); AlternateHttpPort = 8080 }
+            $port = Invoke-IisHttpPortStep -Plan $plan -Iis $fake
+            $port | Should -Be 80
+            $fake.State.Sites['Default Web Site'].State | Should -Be 'Stopped'
+            $script:StoppedForeignSites | Should -Be @('Default Web Site')
+
+            $saved = @{ Iis = $script:Iis; IISAvailable = $script:IISAvailable }
+            try {
+                $script:Iis = $fake
+                $script:IISAvailable = $true
+                Restore-StoppedForeignSites
+                $fake.State.Sites['Default Web Site'].State | Should -Be 'Started'
+                @($script:StoppedForeignSites).Count | Should -Be 0
+            } finally {
+                $script:Iis = $saved.Iis
+                $script:IISAvailable = $saved.IISAvailable
+            }
+        }
+
+        It 'operator picks [2]: uses the first free alternate port' {
+            Mock Read-Host { '2' }
+            $plan = New-StepPlan @{} @{ Port80ConflictSites = @('Default Web Site'); AlternateHttpPort = 8080 }
+            Invoke-IisHttpPortStep -Plan $plan -Iis $script:Fake | Should -Be 8080
+            $script:Fake.State.Sites['Default Web Site'].State | Should -Be 'Started'
+        }
+
+        It 'operator picks [2] with no free alternate port: aborts' {
+            Mock Read-Host { '2' }
+            $plan = New-StepPlan @{} @{ Port80ConflictSites = @('Default Web Site') }
+            { Invoke-IisHttpPortStep -Plan $plan -Iis $script:Fake } | Should -Throw 'ABORT: Ports 80 and 8080-8090 are all in use*'
+        }
+    }
+
+    Context 'upgrade over an existing site' {
+        BeforeEach {
+            & $script:Fake.AddPool 'PassResetPool' @{
+                IdentityType = 'SpecificUser'; UserName = 'CORP\svc-passreset'
+                EnvVars = @{ 'SmtpSettings__Password' = 'old-secret' }
+            }
+            & $script:Fake.AddSite 'PassReset' @{
+                PhysicalPath = 'D:\old\PassReset'; AppPool = 'OldPool'
+                Bindings = @(
+                    @{ Protocol = 'http';  BindingInformation = '*:80:' }
+                    @{ Protocol = 'https'; BindingInformation = '*:443:'; CertHash = [byte[]](9, 9); Store = 'My' }
+                )
+            }
+            $script:UpgradePlan = New-StepPlan @{} @{
+                SiteExists = $true; PoolExists = $true; LiveConfigExists = $true; CurrentVersion = '2.0.0'; IncomingVersion = '2.1.0'
+                Port80ConflictSites = @('Default Web Site')
+            }
+        }
+
+        It 'stops, reconfigures and restarts the existing site: identity kept, path repointed, cert replaced' {
+            $fake = $script:Fake
+            $plan = $script:UpgradePlan
+            Stop-PassResetIisForUpgrade -Plan $plan -Iis $fake -SiteName 'PassReset' -AppPoolName 'PassResetPool'
+            $fake.State.Pools['PassResetPool'].State | Should -Be 'Stopped'
+            $fake.State.Sites['PassReset'].State     | Should -Be 'Stopped'
+
+            $id   = Invoke-IisAppPoolStep -Plan $plan -Iis $fake -AppPoolName 'PassResetPool'
+            $port = Invoke-IisHttpPortStep -Plan $plan -Iis $fake
+            Invoke-IisSiteStep -Plan $plan -Iis $fake @script:Site -HttpPort $port
+            Invoke-IisBindingStep -Plan $plan -Iis $fake -SiteName 'PassReset' -HttpsPort 443 -HttpPort $port -Certificate $script:Cert
+            Set-PoolEnvVar 'PassResetPool' 'SmtpSettings__Password' (New-TestSecret 'new-secret') -Iis $fake
+            Set-PoolEnvVar 'PassResetPool' 'PasswordChangeOptions__LdapPassword' (New-TestSecret 'ldap') -Iis $fake
+            Start-PassResetPoolAndSite -Iis $fake -AppPoolName 'PassResetPool' -SiteName 'PassReset'
+
+            # BUG-003: the operator's service account survives the upgrade untouched.
+            $pool = $fake.State.Pools['PassResetPool']
+            $pool.IdentityType          | Should -Be 'SpecificUser'
+            $pool.UserName              | Should -Be 'CORP\svc-passreset'
+            $pool.Password              | Should -BeNullOrEmpty
+            $pool.ManagedRuntimeVersion | Should -Be ''
+            $pool.StartMode             | Should -Be 'AlwaysRunning'
+            $id.ExistingIdentityType    | Should -Be 'SpecificUser'
+            $id.ExistingIdentity        | Should -Be 'CORP\svc-passreset'
+
+            $site = $fake.State.Sites['PassReset']
+            $site.PhysicalPath | Should -Be 'C:\inetpub\PassReset'
+            $site.AppPool      | Should -Be 'PassResetPool'
+            $port              | Should -Be 80
+            @(Get-Binding $fake 'http').BindingInformation | Should -Be @('*:80:')
+            $https = @(Get-Binding $fake 'https')
+            $https.Count       | Should -Be 1
+            $https[0].CertHash | Should -Be @(1, 2, 3)
+
+            # Secrets: an existing value is never overwritten; a new one is added.
+            $pool.EnvVars['SmtpSettings__Password']              | Should -Be 'old-secret'
+            $pool.EnvVars['PasswordChangeOptions__LdapPassword'] | Should -Be 'ldap'
+
+            $pool.State | Should -Be 'Started'
+            $site.State | Should -Be 'Started'
+
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'Stopped app pool PassResetPool' } -Times 1 -Exactly
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'Stopped site PassReset' } -Times 1 -Exactly
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -like 'Created app pool*' } -Times 0 -Exactly
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'App pool identity preserved: CORP\svc-passreset (use -AppPoolIdentity to override)' } -Times 1 -Exactly
+            Should -Invoke Write-Step -ParameterFilter { $Msg -eq 'Checking port 80 availability' } -Times 0 -Exactly
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'Updated site PassReset' } -Times 1 -Exactly
+            Should -Invoke Write-Warn -ParameterFilter { $Msg -eq 'SmtpSettings__Password already set on PassResetPool — not overwriting' } -Times 1 -Exactly
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'PasswordChangeOptions__LdapPassword → PassResetPool environment' } -Times 1 -Exactly
+        }
+
+        It 'a built-in identity is preserved as-is' {
+            $script:Fake.State.Pools['PassResetPool'].IdentityType = 'NetworkService'
+            Invoke-IisAppPoolStep -Plan $script:UpgradePlan -Iis $script:Fake -AppPoolName 'PassResetPool' | Out-Null
+            $script:Fake.State.Pools['PassResetPool'].IdentityType | Should -Be 'NetworkService'
+            Should -Invoke Write-Ok -ParameterFilter { $Msg -eq 'App pool identity preserved: NetworkService' } -Times 1 -Exactly
+        }
+
+        It 'a pool that refuses to stop is warned about, not fatal' {
+            $script:Fake.State.Pools['PassResetPool'].FailStop = $true
+            Stop-PassResetIisForUpgrade -Plan $script:UpgradePlan -Iis $script:Fake -SiteName 'PassReset' -AppPoolName 'PassResetPool'
+            Should -Invoke Write-Warn -ParameterFilter { $Msg -eq 'Could not stop app pool PassResetPool: The object identifier does not represent a valid object.' } -Times 1 -Exactly
+            $script:Fake.State.Sites['PassReset'].State | Should -Be 'Stopped'
+        }
+
+        It 'startup verification throws when the worker does not stay up' {
+            $script:Fake.State.Pools['PassResetPool'].FailStart = $true
+            $script:Fake.State.Pools['PassResetPool'].State = 'Stopped'
+            { Start-PassResetPoolAndSite -Iis $script:Fake -AppPoolName 'PassResetPool' -SiteName 'PassReset' } |
+                Should -Throw 'Pool state: Stopped, Site state: Started — expected Started'
+        }
+
+        It 'a secret for a missing pool is warned about' {
+            Set-PoolEnvVar 'NoSuchPool' 'SmtpSettings__Password' (New-TestSecret 'x') -Iis $script:Fake
+            Should -Invoke Write-Warn -ParameterFilter { $Msg -eq 'App pool NoSuchPool not found — cannot set SmtpSettings__Password' } -Times 1 -Exactly
+        }
     }
 }

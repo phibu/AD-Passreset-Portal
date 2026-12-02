@@ -528,7 +528,7 @@ public class LdapPasswordChangeProviderTests
         fake.OnSearch(
             "(sAMAccountName=alice)",
             MakeResponse(MakeEntry("CN=Alice,OU=Users,DC=corp,DC=example,DC=com")));
-        // Intentionally NOT registering an "(objectClass=user)" rule — if PreCheckMinPwdAge
+        // Intentionally NOT registering an "(objectClass=user)" rule — if the pwdLastSet read
         // ran, the FakeLdapSession would throw "no matching SearchRule". Asserting
         // SearchCallCount==1 confirms only the user-DN lookup ran.
         fake.OnModify(
@@ -562,7 +562,7 @@ public class LdapPasswordChangeProviderTests
 
         // FindUserDnAsync only requests the distinguishedName attribute, so PwdLastSet
         // here is never read by FindUserDn — it's read by the subsequent Base-scope
-        // attribute fetch in PreCheckMinPwdAge (filter "(objectClass=user)").
+        // pwdLastSet read for the minimum-age rule (filter "(objectClass=user)").
         fake.OnSearch(
             "(sAMAccountName=alice)",
             MakeResponse(MakeEntry("CN=Alice,OU=Users,DC=corp,DC=example,DC=com")));
