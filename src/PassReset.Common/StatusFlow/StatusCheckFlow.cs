@@ -34,9 +34,8 @@ public sealed class StatusCheckFlow(
 
         var status = await _reader.GetUserPasswordStatusAsync(request.Username, request.CurrentPassword);
 
-        if (!status.Authenticated)
+        if (status.FailureCode is { } code)
         {
-            var code = status.Error ?? ApiErrorCode.InvalidCredentials;
             Audit(SiemEventMapping.FromErrorCode(code), $"StatusFailed:{code}", request, context);
             return StatusCheckOutcome.Failed(_redactor.Redact(new ApiErrorItem(code)));
         }

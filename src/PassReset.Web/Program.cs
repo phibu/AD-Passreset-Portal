@@ -367,9 +367,9 @@ try
     builder.Services.AddSingleton<LockoutPasswordChangeProvider>(sp =>
         new LockoutPasswordChangeProvider(
             (IPasswordChanger)sp.GetRequiredService(adapterType),
+            (IPasswordStatusReader)sp.GetRequiredService(adapterType),
             sp.GetRequiredService<IOptions<PasswordChangeOptions>>(),
-            sp.GetRequiredService<ILogger<LockoutPasswordChangeProvider>>(),
-            statusInner: (IPasswordStatusReader)sp.GetRequiredService(adapterType)));
+            sp.GetRequiredService<ILogger<LockoutPasswordChangeProvider>>()));
 
     // Change seam: LocalPolicy( Lockout( adapter ) ).
     builder.Services.AddSingleton<IPasswordChanger>(sp =>

@@ -25,7 +25,8 @@ public class LockoutPasswordChangeProviderTests
             PortalLockoutWindow    = window ?? TimeSpan.FromMinutes(30),
         });
         var logger = Substitute.For<ILogger<LockoutPasswordChangeProvider>>();
-        var provider = new LockoutPasswordChangeProvider(inner, options, logger);
+        var provider = new LockoutPasswordChangeProvider(
+            inner, Substitute.For<IPasswordStatusReader>(), options, logger);
         return (provider, inner);
     }
 

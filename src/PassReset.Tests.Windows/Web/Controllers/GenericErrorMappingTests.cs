@@ -119,12 +119,13 @@ public class GenericErrorMappingTests : IDisposable
         services.AddSingleton<LockoutPasswordChangeProvider>(sp =>
             new LockoutPasswordChangeProvider(
                 sp.GetRequiredService<DebugPasswordChangeProvider>(),
+                sp.GetRequiredService<DebugPasswordChangeProvider>(),
                 sp.GetRequiredService<IOptions<PasswordChangeOptions>>(),
                 sp.GetRequiredService<ILogger<LockoutPasswordChangeProvider>>()));
         services.AddSingleton<IPasswordChanger>(sp =>
             sp.GetRequiredService<LockoutPasswordChangeProvider>());
         services.AddSingleton<IPasswordStatusReader>(sp =>
-            sp.GetRequiredService<DebugPasswordChangeProvider>());
+            sp.GetRequiredService<LockoutPasswordChangeProvider>());
         services.AddSingleton<IDirectoryUserReader>(sp =>
             sp.GetRequiredService<DebugPasswordChangeProvider>());
         services.AddSingleton<ILockoutDiagnostics>(sp =>

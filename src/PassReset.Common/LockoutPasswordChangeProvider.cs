@@ -15,8 +15,9 @@ public interface ILockoutDiagnostics
 }
 
 /// <summary>
-/// Decorator around <see cref="IPasswordChanger"/> that tracks per-username
-/// credential failure counts and blocks requests before they reach Active Directory
+/// Decorator around both credentialed seams, <see cref="IPasswordChanger"/> and
+/// <see cref="IPasswordStatusReader"/>, that tracks ONE per-username credential failure
+/// count for both (ADR-0002) and blocks requests before they reach Active Directory
 /// once the portal lockout threshold is reached.
 ///
 /// This prevents both accidental self-lockout (AD lockout from repeated typos) and
@@ -55,25 +56,23 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
         = new(StringComparer.Ordinal);
 
     private readonly IPasswordChanger _inner;
-    private readonly IPasswordStatusReader? _statusInner;
+    private readonly IPasswordStatusReader _statusInner;
     private readonly PasswordChangeOptions _options;
     private readonly ILogger<LockoutPasswordChangeProvider> _logger;
     private readonly TimeProvider _time;
     private readonly Timer _cleanupTimer;
 
+    /// <summary>Wraps both credentialed seams of one adapter with one shared counter.</summary>
     /// <param name="inner">The Password Changer to protect.</param>
+    /// <param name="statusInner">The Password Status Reader to protect with the SAME counter (ADR-0002).</param>
     /// <param name="options">Threshold and window.</param>
     /// <param name="logger">Logger.</param>
-    /// <param name="statusInner">
-    /// The Password Status Reader to protect with the SAME counter (ADR-0002). Null leaves the
-    /// status path unwired: calling it then throws <see cref="InvalidOperationException"/>.
-    /// </param>
     /// <param name="timeProvider">Clock for the lockout window; defaults to the system clock.</param>
     public LockoutPasswordChangeProvider(
         IPasswordChanger inner,
+        IPasswordStatusReader statusInner,
         IOptions<PasswordChangeOptions> options,
         ILogger<LockoutPasswordChangeProvider> logger,
-        IPasswordStatusReader? statusInner = null,
         TimeProvider? timeProvider = null)
     {
         _inner       = inner;
@@ -123,22 +122,21 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
     /// per-account counter as a Password Change, and a locked account gets
     /// <see cref="ApiErrorCode.PortalLockout"/> without a bind. Success leaves the counter alone.
     /// </summary>
+    /// <param name="username">The username.</param>
+    /// <param name="currentPassword">The current password.</param>
+    /// <returns>The inner reader's status, or a failed status carrying a lockout code.</returns>
     public async Task<PasswordStatus> GetUserPasswordStatusAsync(string username, string currentPassword)
     {
-        var statusInner = StatusInner;
-
         if (IsLockedOut(username))
-            return Failure(ApiErrorCode.PortalLockout);
+            return PasswordStatus.Failed(ApiErrorCode.PortalLockout);
 
-        var status = await statusInner.GetUserPasswordStatusAsync(username, currentPassword);
+        var status = await _statusInner.GetUserPasswordStatusAsync(username, currentPassword);
 
-        // Mirror the Status Check Flow: an unauthenticated result with no code is InvalidCredentials.
         if (_options.PortalLockoutThreshold > 0
-            && !status.Authenticated
-            && (status.Error ?? ApiErrorCode.InvalidCredentials) == ApiErrorCode.InvalidCredentials
+            && status.FailureCode == ApiErrorCode.InvalidCredentials
             && RecordFailure(username))
         {
-            return Failure(ApiErrorCode.ApproachingLockout);
+            return PasswordStatus.Failed(ApiErrorCode.ApproachingLockout);
         }
 
         return status;
@@ -146,17 +144,9 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
 
     /// <inheritdoc />
     public Task<PasswordPolicy?> GetEffectivePasswordPolicyAsync() =>
-        StatusInner.GetEffectivePasswordPolicyAsync();
+        _statusInner.GetEffectivePasswordPolicyAsync();
 
     // ─── Private helpers ──────────────────────────────────────────────────────
-
-    private IPasswordStatusReader StatusInner => _statusInner
-        ?? throw new InvalidOperationException(
-            "LockoutPasswordChangeProvider was built without a status reader; pass statusInner to wire the Status Check path.");
-
-    private static PasswordStatus Failure(ApiErrorCode code) =>
-        new(Authenticated: false, Error: code, ExpiresUtc: null, NeverExpires: false,
-            Source: ExpirySource.Unknown, Policy: null);
 
     /// <summary>True when the account has reached the threshold inside the current window.</summary>
     private bool IsLockedOut(string username)

@@ -23,4 +23,19 @@ public sealed record PasswordStatus(
     DateTimeOffset? ExpiresUtc,
     bool NeverExpires,
     ExpirySource Source,
-    PasswordPolicy? Policy);
+    PasswordPolicy? Policy)
+{
+    /// <summary>
+    /// The code a failed check stands for, or null when <see cref="Authenticated"/>.
+    /// An unauthenticated result without an <see cref="Error"/> counts as
+    /// <see cref="ApiErrorCode.InvalidCredentials"/>.
+    /// </summary>
+    public ApiErrorCode? FailureCode => Authenticated ? null : Error ?? ApiErrorCode.InvalidCredentials;
+
+    /// <summary>Builds an unauthenticated result carrying <paramref name="code"/>.</summary>
+    /// <param name="code">The failure code.</param>
+    /// <returns>A failed <see cref="PasswordStatus"/> with no expiry or policy.</returns>
+    public static PasswordStatus Failed(ApiErrorCode code) =>
+        new(Authenticated: false, Error: code, ExpiresUtc: null, NeverExpires: false,
+            Source: ExpirySource.Unknown, Policy: null);
+}

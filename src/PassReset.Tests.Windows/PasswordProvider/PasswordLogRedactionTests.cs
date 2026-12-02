@@ -124,7 +124,8 @@ public sealed class PasswordLogRedactionTests
             PortalLockoutWindow = TimeSpan.FromMinutes(5),
         });
         var lockoutLogger = factory.CreateLogger<LockoutPasswordChangeProvider>();
-        using var lockout = new LockoutPasswordChangeProvider(inner, opts, lockoutLogger);
+        using var lockout = new LockoutPasswordChangeProvider(
+            inner, Substitute.For<IPasswordStatusReader>(), opts, lockoutLogger);
 
         // Drive enough failures to cross both ApproachingLockout and PortalLockout paths.
         for (var i = 0; i < 4; i++)

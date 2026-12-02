@@ -37,7 +37,7 @@ public class StatusCheckLockoutTests
             Binds++;
             return Task.FromResult(currentPassword == Good
                 ? new PasswordStatus(true, null, null, true, ExpirySource.Resolved, null)
-                : new PasswordStatus(false, ApiErrorCode.InvalidCredentials, null, false, ExpirySource.Unknown, null));
+                : PasswordStatus.Failed(ApiErrorCode.InvalidCredentials));
         }
 
         public Task<PasswordPolicy?> GetEffectivePasswordPolicyAsync() => Task.FromResult<PasswordPolicy?>(null);
@@ -75,8 +75,8 @@ public class StatusCheckLockoutTests
             PortalLockoutThreshold = Threshold,
             PortalLockoutWindow    = Window,
         });
-        var lockout = new LockoutPasswordChangeProvider(adapter, options,
-            NullLogger<LockoutPasswordChangeProvider>.Instance, statusInner: adapter, timeProvider: clock);
+        var lockout = new LockoutPasswordChangeProvider(adapter, adapter, options,
+            NullLogger<LockoutPasswordChangeProvider>.Instance, clock);
 
         var siem = Substitute.For<ISiemService>();
         var recaptcha = Substitute.For<IRecaptchaVerifier>();
@@ -199,10 +199,10 @@ public class StatusCheckLockoutTests
         var h = Build();
         var reader = Substitute.For<IPasswordStatusReader>();
         reader.GetUserPasswordStatusAsync(default!, default!).ReturnsForAnyArgs(
-            new PasswordStatus(false, ApiErrorCode.UserNotFound, null, false, ExpirySource.Unknown, null));
-        var lockout = new LockoutPasswordChangeProvider(h.Adapter,
+            PasswordStatus.Failed(ApiErrorCode.UserNotFound));
+        var lockout = new LockoutPasswordChangeProvider(h.Adapter, reader,
             Options.Create(new PasswordChangeOptions { PortalLockoutThreshold = Threshold, PortalLockoutWindow = Window }),
-            NullLogger<LockoutPasswordChangeProvider>.Instance, statusInner: reader);
+            NullLogger<LockoutPasswordChangeProvider>.Instance);
 
         for (var i = 0; i < Threshold + 1; i++)
             Assert.Equal(ApiErrorCode.UserNotFound, (await lockout.GetUserPasswordStatusAsync(User, Bad)).Error);
