@@ -121,6 +121,47 @@ public class PwnedPasswordCheckerTests
         Assert.Equal(0, handler.CallCount);
     }
 
+    [Fact]
+    public async Task Disabled_RangeFetchReportsNoResultWithoutHttpCall()
+    {
+        // The pre-check endpoint proxies FetchRangeAsync; a disabled checker must not
+        // reach HIBP on that path either, and must not report a clean range.
+        using var handler = new RecordingHandler();
+        var client = new HttpClient(handler) { BaseAddress = new Uri("https://api.pwnedpasswords.com/") };
+        var sut = new PwnedPasswordChecker(client, disabled: true);
+
+        var (body, unavailable) = await sut.FetchRangeAsync(Sha1Prefix, TestContext.Current.CancellationToken);
+
+        Assert.Equal(string.Empty, body);
+        Assert.True(unavailable);
+        Assert.Equal(0, handler.CallCount);
+    }
+
+    [Theory]
+    [InlineData(true,  null,          true)]
+    [InlineData(false, null,          false)]
+    [InlineData(true,  "/srv/hibp",   false)]
+    [InlineData(false, "/srv/hibp",   false)]
+    [InlineData(true,  "   ",         true)]
+    public void RemotePwnedCheckEnabled_RequiresSwitchOnAndNoOfflineCorpus(
+        bool pwnedCheckEnabled, string? localPwnedPath, bool expected)
+    {
+        var options = new PasswordChangeOptions
+        {
+            PwnedCheckEnabled = pwnedCheckEnabled,
+            LocalPolicy = new PassReset.Common.LocalPolicy.LocalPolicyOptions { LocalPwnedPasswordsPath = localPwnedPath },
+        };
+
+        Assert.Equal(expected, options.RemotePwnedCheckEnabled);
+    }
+
+    [Fact]
+    public void PwnedCheckEnabled_DefaultsToTrue()
+    {
+        Assert.True(new PasswordChangeOptions().PwnedCheckEnabled);
+        Assert.True(new PasswordChangeOptions().RemotePwnedCheckEnabled);
+    }
+
     private sealed class RecordingHandler : HttpMessageHandler
     {
         public int CallCount { get; private set; }

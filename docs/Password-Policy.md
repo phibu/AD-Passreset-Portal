@@ -19,6 +19,37 @@ from the `PasswordPolicy` record (`MinLength`, `RequiresComplexity`,
 | Minimum age | `minAgeDays > 0` | `Minimum age: {minAgeDays} day(s) before it can be changed again` |
 | Maximum age (expiry) | `maxAgeDays > 0` | `Password expires after {maxAgeDays} days` |
 
+### Custom wording
+
+Each line can be replaced through `ClientSettings.PasswordRequirements`, for
+example to translate the panel or match house wording. `{0}` is replaced with the
+live policy value for that line. An entry left unset or empty (`""`, as the
+templates ship) keeps the built-in wording above, so existing installs see no
+change. The same text is used on the Change form and in the Status view.
+
+```json
+"ClientSettings": {
+  "PasswordRequirements": {
+    "MinLength": "Mindestens {0} Zeichen",
+    "RequiresComplexity": "Groß- und Kleinbuchstaben, Ziffer und Sonderzeichen",
+    "HistoryLength": "Keines der letzten {0} Kennwörter",
+    "MinAgeDays": "Frühestens nach {0} Tag(en) erneut änderbar",
+    "MaxAgeDays": "Läuft nach {0} Tagen ab"
+  }
+}
+```
+
+| Key | Line | `{0}` |
+| --- | --- | --- |
+| `MinLength` | Minimum length | `minLength` |
+| `RequiresComplexity` | Complexity | none |
+| `HistoryLength` | History | `historyLength` |
+| `MinAgeDays` | Minimum age | `minAgeDays` |
+| `MaxAgeDays` | Maximum age (expiry) | `maxAgeDays` |
+
+Overriding the text does not change when a line is shown; that still follows the
+policy values in the table above.
+
 Two age values are distinct:
 
 - **`MinAgeDays`** — how long a password must exist before it can be changed

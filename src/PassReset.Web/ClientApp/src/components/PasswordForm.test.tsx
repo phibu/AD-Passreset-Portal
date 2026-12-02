@@ -324,4 +324,61 @@ describe('PasswordForm', () => {
       expect(screen.getByText('Enter your username (e.g. jdoe)')).toBeInTheDocument();
     });
   });
+  // Issue #113: the online pwned-password check can be switched off server-side.
+  describe('pwned-password check switch', () => {
+    function pwnedCheckCalls(fetchFn: ReturnType<typeof mockFetchByUrl>) {
+      return fetchFn.mock.calls.filter(
+        ([url]) => typeof url === 'string' && url.includes('/api/password/pwned-check'),
+      );
+    }
+
+    it('checks the new password and shows the indicator by default', async () => {
+      const fetchFn = mockFetchByUrl({
+        '/api/password/pwned-check': { body: { suffixes: '', unavailable: false } },
+      });
+      const user = userEvent.setup();
+      renderForm();
+
+      await user.type(screen.getByLabelText(/^new password/i), 'NewPass1!');
+      await user.tab();
+
+      expect(await screen.findByText(/no known breaches found/i)).toBeInTheDocument();
+      expect(pwnedCheckCalls(fetchFn)).toHaveLength(1);
+    });
+
+    it('does not call the pre-check endpoint or show an indicator when disabled', async () => {
+      const fetchFn = mockFetchByUrl({
+        '/api/password/pwned-check': { body: { suffixes: '', unavailable: false } },
+      });
+      const user = userEvent.setup();
+      renderForm({ pwnedCheckEnabled: false });
+
+      await user.type(screen.getByLabelText(/^new password/i), 'NewPass1!');
+      await user.tab();
+      // Wait past the 400 ms debounce so a scheduled check would have fired.
+      await new Promise((r) => setTimeout(r, 600));
+
+      expect(pwnedCheckCalls(fetchFn)).toHaveLength(0);
+      expect(screen.queryByLabelText(/checking password breach status/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/no known breaches found/i)).not.toBeInTheDocument();
+    });
+
+    it('treats a 404 from the pre-check endpoint as switched off, not as an outage', async () => {
+      // A page loaded before the operator switched the check off still calls the
+      // endpoint; its 404 must hide the indicator even when fail-closed warnings are on.
+      mockFetchByUrl({
+        '/api/password/pwned-check': { body: '', init: { status: 404 } },
+      });
+      const user = userEvent.setup();
+      renderForm({ failOpenOnPwnedCheckUnavailable: false });
+
+      await user.type(screen.getByLabelText(/^new password/i), 'NewPass1!');
+      await user.tab();
+
+      await waitFor(() =>
+        expect(screen.queryByLabelText(/checking password breach status/i)).not.toBeInTheDocument(),
+      );
+      expect(screen.queryByText(/could not verify password safety/i)).not.toBeInTheDocument();
+    });
+  });
 });

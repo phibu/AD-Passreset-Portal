@@ -1,0 +1,16 @@
+# Build context for the Dockerfile: only src/ is needed.
+**/bin/
+**/obj/
+**/node_modules/
+**/TestResults/
+src/PassReset.Web/wwwroot/
+src/PassReset.Web/appsettings.Production.json
+src/PassReset.Web/appsettings.*.local.json
+.git/
+.github/
+.planning/
+.superpowers/
+deploy/
+docs/
+tasks/
+*.md

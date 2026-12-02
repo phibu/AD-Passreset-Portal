@@ -52,6 +52,11 @@ export function useHibpCheck(debounceMs = 400) {
 
           const resp = await postPwnedCheck(prefix, ac.signal);
           if (ac.signal.aborted) return;
+          if (resp?.disabled) {
+            // Switched off server-side (issue #113): no result to show.
+            setState('idle');
+            return;
+          }
           if (!resp || resp.unavailable) {
             setState('unavailable');
             return;

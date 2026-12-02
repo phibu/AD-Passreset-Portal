@@ -96,4 +96,24 @@ describe('StatusView', () => {
     expect(screen.queryByText(/expires/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /change password/i })).not.toBeInTheDocument();
   });
+  it('uses the configured requirement text in the policy panel (issue #114)', async () => {
+    vi.spyOn(client, 'checkStatus').mockResolvedValue({
+      authenticated: true,
+      expiresUtc: null,
+      neverExpires: true,
+      source: 'Resolved',
+      policy: { minLength: 14, requiresComplexity: false, historyLength: 0, minAgeDays: 0, maxAgeDays: 0 },
+    });
+    const custom = {
+      ...settings,
+      passwordRequirements: { minLength: 'Mindestens {0} Zeichen' },
+    } as ClientSettings;
+
+    render(<StatusView settings={custom} onChangePassword={() => {}} />);
+    fireEvent.change(screen.getByLabelText(/username/i), { target: { value: 'alice' } });
+    fireEvent.change(screen.getByLabelText(/current password/i), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByRole('button', { name: /check status/i }));
+
+    expect(await screen.findByText('Mindestens 14 Zeichen')).toBeInTheDocument();
+  });
 });

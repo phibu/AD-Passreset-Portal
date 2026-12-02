@@ -134,4 +134,76 @@ describe('AdPasswordPolicyPanel', () => {
       ).toBeNull(),
     );
   });
+  // Issue #114: operator-configurable requirement text.
+  describe('configurable requirement text', () => {
+    function lines() {
+      const region = screen.getByRole('region', { name: /password requirements/i });
+      return Array.from(region.querySelectorAll('li')).map((li) => li.textContent);
+    }
+
+    it('renders the built-in text when nothing is configured', () => {
+      render(<AdPasswordPolicyPanel policy={samplePolicy} loading={false} />);
+      expect(lines()).toEqual([
+        'Minimum 12 characters',
+        'Must include uppercase, lowercase, number, and symbol',
+        'Cannot reuse last 5 passwords',
+        'Minimum age: 1 day(s) before it can be changed again',
+        'Password expires after 90 days',
+      ]);
+    });
+
+    it('replaces an overridden line and substitutes {0} with the live policy value', () => {
+      render(
+        <AdPasswordPolicyPanel
+          policy={samplePolicy}
+          loading={false}
+          text={{
+            minLength: 'Mindestens {0} Zeichen',
+            requiresComplexity: 'Groß- und Kleinbuchstaben, Ziffer und Sonderzeichen',
+            historyLength: 'Nicht eines der letzten {0} Kennwörter',
+            minAgeDays: 'Frühestens nach {0} Tag(en) wieder änderbar',
+            maxAgeDays: 'Läuft nach {0} Tagen ab',
+          }}
+        />,
+      );
+      expect(lines()).toEqual([
+        'Mindestens 12 Zeichen',
+        'Groß- und Kleinbuchstaben, Ziffer und Sonderzeichen',
+        'Nicht eines der letzten 5 Kennwörter',
+        'Frühestens nach 1 Tag(en) wieder änderbar',
+        'Läuft nach 90 Tagen ab',
+      ]);
+    });
+
+    it('falls back to the built-in text for unset or empty entries', () => {
+      render(
+        <AdPasswordPolicyPanel
+          policy={samplePolicy}
+          loading={false}
+          text={{ minLength: 'At least {0} characters', historyLength: '' }}
+        />,
+      );
+      expect(lines()).toEqual([
+        'At least 12 characters',
+        'Must include uppercase, lowercase, number, and symbol',
+        'Cannot reuse last 5 passwords',
+        'Minimum age: 1 day(s) before it can be changed again',
+        'Password expires after 90 days',
+      ]);
+    });
+
+    it('uses the configured text on the Change form', async () => {
+      mockPolicyFetch(samplePolicy);
+      render(
+        <PasswordForm
+          settings={baseSettings({
+            showAdPasswordPolicy: true,
+            passwordRequirements: { minLength: 'At least {0} characters' },
+          })}
+          onSuccess={vi.fn()}
+        />,
+      );
+      expect(await screen.findByText('At least 12 characters')).toBeInTheDocument();
+    });
+  });
 });

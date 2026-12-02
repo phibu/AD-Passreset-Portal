@@ -97,17 +97,24 @@ public sealed class PasswordController : ControllerBase
     /// never learns which suffix matched. Plaintext never leaves the browser.
     /// Rate-limited via the <c>pwned-check-window</c> policy (20/5min/IP).
     /// Honors <see cref="PasswordChangeOptions.FailOpenOnPwnedCheckUnavailable"/>.
+    /// Returns 404 when the online check is off (<see cref="PasswordChangeOptions.RemotePwnedCheckEnabled"/>
+    /// is false), like <c>GET policy</c> when its feature is off: the client treats 404 as "feature off"
+    /// and shows no indicator. No outbound call is made.
     /// POST /api/password/pwned-check
     /// </summary>
     [HttpPost("pwned-check")]
     [EnableRateLimiting("pwned-check-window")]
     [RequestSizeLimit(64)]
     [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> PwnedCheckAsync([FromBody] PwnedCheckRequest req, CancellationToken ct)
     {
+        if (!_passwordOptions.RemotePwnedCheckEnabled)
+            return NotFound();
+
         if (req is null || req.Prefix is null || req.Prefix.Length != 5 || !Sha1PrefixRegex.IsMatch(req.Prefix))
             return BadRequest();
 
