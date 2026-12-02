@@ -17,7 +17,7 @@ internal static class RemovedSettings
         if (configuration.GetValue<bool>(AllowSetPasswordFallbackKey))
         {
             warnings.Add(
-                "PasswordChangeOptions.AllowSetPasswordFallback was removed in 2.2.0 and has no effect. " +
+                "PasswordChangeOptions.AllowSetPasswordFallback was removed and has no effect. " +
                 "Password changes always use the user's current password. Remove the key from appsettings.Production.json.");
         }
         return warnings;

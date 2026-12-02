@@ -19,7 +19,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
-- **`PasswordChangeOptions.AllowSetPasswordFallback`.** Password changes always use the user's current password; the administrative `SetPassword` / `unicodePwd` replace path is gone. An existing configuration that still has the key starts normally (a `true` value logs a startup warning), and the schema marks the key obsolete so the installer's config sync reports it. See [`UPGRADING.md`](UPGRADING.md). *(common, provider, web)*
+- **`PasswordChangeOptions.AllowSetPasswordFallback`.** The option is removed; password changes always use the user's current password. An existing configuration that still has the key starts normally (a `true` value logs a startup warning), and the schema marks the key obsolete so the installer's config sync reports it. See [`UPGRADING.md`](UPGRADING.md). *(common, provider, web)*
 
 ### Added
 

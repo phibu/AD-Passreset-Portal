@@ -301,12 +301,12 @@ Follow Option A Steps 1–4 to create the account and delegate permissions. Set 
 
 ---
 
-## `SetPassword` fallback (`AllowSetPasswordFallback`) — removed in 2.2.0
+## `SetPassword` fallback (`AllowSetPasswordFallback`) — removed
 
 PassReset always performs a **user-initiated change** (`ChangePassword` on Windows, the atomic
 `unicodePwd` change on LDAP), which proves the user's current password and respects AD
 password-history enforcement. The `AllowSetPasswordFallback` option, which allowed an administrative
-`SetPassword` reset instead, was removed in 2.2.0. A configuration that still sets it starts normally
+`SetPassword` reset instead, was removed (see [`UPGRADING.md`](../UPGRADING.md)). A configuration that still sets it starts normally
 and logs a warning; remove the key.
 
 If a change fails because the service account lacks a right, grant the service account the

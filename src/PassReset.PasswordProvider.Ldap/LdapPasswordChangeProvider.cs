@@ -198,8 +198,7 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
         var oldBytes = System.Text.Encoding.Unicode.GetBytes($"\"{current}\"");
         var newBytes = System.Text.Encoding.Unicode.GetBytes($"\"{next}\"");
 
-        // Always the atomic change (never a Replace): AD verifies the old password in the same
-        // operation, so the service account can never reset a password without it.
+        // The atomic change: AD verifies the old password in the same operation.
         var del = new DirectoryAttributeModification
         {
             Operation = DirectoryAttributeOperation.Delete,

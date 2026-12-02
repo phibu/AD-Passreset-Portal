@@ -584,9 +584,7 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
                     classified.Value);
             }
 
-            // Unclassified: log the chain and rethrow; the outer catch returns Generic. There is no
-            // administrative SetPassword fallback (removed in ticket 09: it never served its stated
-            // purpose and could only bypass password history).
+            // Unclassified: log the chain and rethrow; the outer catch returns Generic.
             ExceptionChainLogger.LogExceptionChain(_logger, comEx,
                 "ChangePassword failed for {User} (HRESULT=0x{Hex:X8})",
                 userPrincipal.SamAccountName, comEx.HResult);

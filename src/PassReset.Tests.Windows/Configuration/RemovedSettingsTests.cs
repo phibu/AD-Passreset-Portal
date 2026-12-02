@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using PassReset.Web.Configuration;
 
-namespace PassReset.Tests.Windows.Web;
+namespace PassReset.Tests.Windows.Configuration;
 
 /// <summary>
 /// Settings that were removed from PassReset must not break an existing configuration, and an
