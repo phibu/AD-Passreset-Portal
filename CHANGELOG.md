@@ -13,14 +13,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - **Web host builds and tests on Linux.** The portal lockout decorator, AD password-policy cache, HaveIBeenPwned checker and `PasswordChangeOptions` validator moved from the Windows-only `PassReset.PasswordProvider` into the cross-platform `PassReset.Common` (namespace `PassReset.Common`). `PassReset.PasswordProvider` now holds only the Windows directory adapter and its Windows-specific helpers. No behaviour change on Windows. *(common, provider, web)*
 - **Startup log names the directory adapter.** The `PassReset starting` line now includes `DirectoryAdapter: …` (for example `LdapPasswordChangeProvider`). *(web)*
 
+### Added
+
+- **Linux CI job** (`build-linux`, `ubuntu-latest`): builds `src/PassReset.CrossPlatform.slnf`, runs the cross-platform tests, and smoke-starts the host with `ProviderMode=Auto` to prove it wires the LDAP adapter. *(ci)*
+
 ### Fixed
 
 - **Clear messages for production-redacted and Local Policy errors.** A Password Change that Error Redaction collapses to `Generic` now shows *check your username, current password and the password policy* instead of "An unexpected error occurred"; the wording still reveals nothing about whether the username exists. `BannedWord` and `LocallyKnownPwned` get their own messages; `LocallyKnownPwned` uses `Alerts.ErrorPwnedPassword` when set. *(web)*
 - **Username helper text is respected.** A configured `UsernameHelpblock` / `UsernameDefaultDomainHelperBlock` now wins over the hint generated from `AllowedUsernameAttributes`; the generated hint is the fallback when the field is empty. The shipped templates leave both fields empty, so the generated hint is the default. Existing installs that still carry the old template text ("Your organisation email address" / "Your organisation username") will now see that text instead of the generated hint: clear the fields to get the hint back. *(web, deploy)*
-
-### Added
-
-- **Linux CI job** (`build-linux`, `ubuntu-latest`): builds `src/PassReset.CrossPlatform.slnf`, runs the cross-platform tests, and smoke-starts the host with `ProviderMode=Auto` to prove it wires the LDAP adapter. *(ci)*
 
 ### Security
 

@@ -488,7 +488,7 @@ The templates ship these fields empty, so the generated hint is the default.
 |-----|-------------|
 | `HelpText` | Paragraph shown above the form. |
 | `UsernameLabel` | Label for the username field. |
-| `UsernameHelpblock` | Helper text shown below the username field when `UseEmail` is `true`. Also used when `UseEmail` is `false` and `UsernameDefaultDomainHelperBlock` is not set. Leave empty to show the auto-generated hint. |
+| `UsernameHelpblock` | Helper text shown below the username field when `UseEmail` is `true`. Also used when `UseEmail` is `false` and `UsernameDefaultDomainHelperBlock` is empty. Leave empty to show the auto-generated hint. |
 | `UsernameDefaultDomainHelperBlock` | Helper text shown below the username field when `UseEmail` is `false`. Leave empty to show the auto-generated hint. |
 | `CurrentPasswordLabel` | Label for the current-password field. |
 | `NewPasswordLabel` | Label for the new-password field. |

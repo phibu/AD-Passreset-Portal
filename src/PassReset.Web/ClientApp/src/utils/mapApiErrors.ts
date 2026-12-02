@@ -12,8 +12,9 @@ export function errorMessage(code: number, alerts: ClientSettings['alerts']): st
   switch (code) {
     // Production Error Redaction collapses InvalidCredentials/UserNotFound to Generic, so
     // this wording must not reveal whether the username exists.
-    case ApiErrorCode.Generic:             return 'Your password could not be changed. Check your username and current password, and that the new password meets the policy.';
-    case ApiErrorCode.FieldRequired:      return a.errorFieldRequired        ?? 'This field is required.';
+    case ApiErrorCode.Generic:
+      return 'Your password could not be changed. Check your username and current password, and that the new password meets the policy.';
+    case ApiErrorCode.FieldRequired:       return a.errorFieldRequired        ?? 'This field is required.';
     case ApiErrorCode.FieldMismatch:       return a.errorFieldMismatch        ?? 'Passwords do not match.';
     case ApiErrorCode.UserNotFound:        return a.errorInvalidUser          ?? 'User account not found.';
     case ApiErrorCode.InvalidCredentials:  return a.errorInvalidCredentials   ?? 'Current password is incorrect.';

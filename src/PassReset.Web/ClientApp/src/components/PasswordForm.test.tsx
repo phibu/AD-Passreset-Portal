@@ -171,6 +171,31 @@ describe('PasswordForm', () => {
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
+  it('shows the unexpected-error message, not the credential hint, when the server returns a non-JSON error page', async () => {
+    mockFetchByUrl(
+      {
+        '/api/password': {
+          body: '<html>500 Internal Server Error</html>',
+          init: { status: 500, contentType: 'text/html' },
+        },
+      },
+      { default: { body: '', init: { status: 200 } } },
+    );
+    const user = userEvent.setup();
+    renderForm();
+
+    await fillForm(user, {
+      username: 'jdoe',
+      current: 'OldPass1!',
+      next: 'NewPass1!',
+      verify: 'NewPass1!',
+    });
+    await user.click(screen.getByRole('button', { name: /change password/i }));
+
+    expect(await screen.findByText(/unexpected error/i)).toBeInTheDocument();
+    expect(screen.queryByText(/check your username/i)).not.toBeInTheDocument();
+  });
+
   it('shows approaching-lockout warning banner when server signals ApproachingLockout', async () => {
     // Route submit explicitly so the debounced HIBP pre-call (useHibpCheck, fired on
     // new-password entry) can't steal the single mock — same 2026-04-20 CI race the
@@ -270,6 +295,24 @@ describe('PasswordForm', () => {
       });
       expect(screen.getByText('Use your CORP logon name')).toBeInTheDocument();
       expect(screen.queryByText('Enter your username (e.g. jdoe)')).not.toBeInTheDocument();
+    });
+
+    it('falls back to the general helper text in username mode when the default-domain field is empty', () => {
+      renderForm({
+        useEmail: false,
+        allowedUsernameAttributes: ['samaccountname'],
+        changePasswordForm: { usernameHelpblock: 'Use your CORP logon name', usernameDefaultDomainHelperBlock: '' },
+      });
+      expect(screen.getByText('Use your CORP logon name')).toBeInTheDocument();
+    });
+
+    it('shows the generated hint in email mode when the configured helper field is empty', () => {
+      renderForm({
+        useEmail: true,
+        allowedUsernameAttributes: ['mail'],
+        changePasswordForm: { usernameHelpblock: '' },
+      });
+      expect(screen.getByText('Enter your email address')).toBeInTheDocument();
     });
 
     it('shows the generated hint when the configured helper fields are empty', () => {

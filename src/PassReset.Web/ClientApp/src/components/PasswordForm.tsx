@@ -55,13 +55,12 @@ export function PasswordForm({ settings, onSuccess, initialUsername = '' }: Prop
     return 'Enter your ' + parts.join(' or ');
   }, [attrs]);
 
-  // Operator-configured helper text wins; the generated hint only fills in when it is empty.
-  const configuredUsernameHelper = settings.useEmail
-    ? form.usernameHelpblock
-    : (form.usernameDefaultDomainHelperBlock ?? form.usernameHelpblock);
-  const usernameHelperText = configuredUsernameHelper
-    || usernameHint
-    || (settings.useEmail ? 'Your organisation email address' : '');
+  // Operator-configured helper text wins; the generated hint only fills in when it is
+  // empty. `||` throughout: the templates ship these fields as "", which counts as unset.
+  const [configuredUsernameHelper, modeDefaultUsernameHelper] = settings.useEmail
+    ? [form.usernameHelpblock, 'Your organisation email address']
+    : [form.usernameDefaultDomainHelperBlock || form.usernameHelpblock, ''];
+  const usernameHelperText = configuredUsernameHelper || usernameHint || modeDefaultUsernameHelper;
 
   const [username, setUsername]                 = useState(initialUsername);
   const [currentPassword, setCurrentPassword]   = useState('');

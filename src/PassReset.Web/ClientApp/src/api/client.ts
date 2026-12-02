@@ -8,6 +8,11 @@ import type {
   StatusResponse,
 } from '../types/settings';
 
+// Client-only code for a response that is not JSON (an HTTP 500 page, a proxy error).
+// It must not be Generic (0): Generic carries the production-redacted credential
+// message, which would tell users to re-check a password that was fine.
+const UNEXPECTED_RESPONSE_CODE = -1;
+
 export async function fetchSettings(): Promise<ClientSettings> {
   const res = await fetch('/api/password');
   if (!res.ok) throw new Error(`Failed to load settings: ${res.status}`);
@@ -30,7 +35,7 @@ export async function changePassword(request: ChangePasswordRequest): Promise<Ap
 
   const contentType = res.headers.get('content-type') ?? '';
   if (!contentType.includes('application/json')) {
-    return { errors: [{ errorCode: 0, message: 'An unexpected server error occurred.' }] };
+    return { errors: [{ errorCode: UNEXPECTED_RESPONSE_CODE, message: 'An unexpected server error occurred.' }] };
   }
 
   const data: ApiResult = await res.json();
@@ -64,7 +69,7 @@ export async function checkStatus(req: StatusCheckRequest): Promise<StatusRespon
 
   const contentType = res.headers.get('content-type') ?? '';
   if (!contentType.includes('application/json')) {
-    return { errors: [{ errorCode: 0, message: 'An unexpected server error occurred.' }] };
+    return { errors: [{ errorCode: UNEXPECTED_RESPONSE_CODE, message: 'An unexpected server error occurred.' }] };
   }
 
   if (res.ok) {
