@@ -24,7 +24,7 @@ It changes what a read-only check is allowed to do: a read can now lock the user
 ## Consequences
 
 - A user who mistypes their password on the Status view can lock themselves out of the portal (for the `PortalLockoutWindow`) before they reach the Change form. Accepted: this is the same protection the Change form had.
-- The status endpoint now returns `ApproachingLockout` and `PortalLockout`, but the Status view still collapses every failure into its one generic message. It does not show a lockout warning. Showing one is a separate UI change.
+- The status endpoint now returns `ApproachingLockout` and `PortalLockout`. The Status view shows the same configurable texts for these 2 codes as the Change form (`alerts.errorApproachingLockout`, `alerts.errorPortalLockout`); every other failure still collapses into its one generic message. Since ADR-0003, an unknown username gets the same lockout sequence, so these texts do not reveal whether an account exists.
 - After a correct Status Check, earlier failures in the window still count. A user with 2 failures and a threshold of 3 who then checks status successfully gets `ApproachingLockout` on the next wrong password.
 - Only `InvalidCredentials` counts. Other status failures (for example `UserNotFound`) do not increment the counter, the same as on the Change path. *Superseded by ADR-0003: `UserNotFound` now counts too, on both paths.*
 - `PortalLockoutThreshold = 0` still disables the lockout on both paths.

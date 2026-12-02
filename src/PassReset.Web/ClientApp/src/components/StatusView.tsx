@@ -12,7 +12,9 @@ import Visibility from '@mui/icons-material/Visibility';
 import VisibilityOff from '@mui/icons-material/VisibilityOff';
 import { checkStatus } from '../api/client';
 import { useRecaptcha } from '../hooks/useRecaptcha';
-import type { ClientSettings, StatusResponse } from '../types/settings';
+import type { ApiResult, ClientSettings, StatusResponse } from '../types/settings';
+import { ApiErrorCode } from '../types/settings';
+import { errorMessage } from '../utils/mapApiErrors';
 import AdPasswordPolicyPanel from './AdPasswordPolicyPanel';
 
 interface Props {
@@ -20,9 +22,32 @@ interface Props {
   onChangePassword: (username: string) => void;
 }
 
-// Enumeration-safe: a single fixed string for every failure. Mirrors the server's
-// STAB-013 redaction — never reveal whether the account exists or the password was wrong.
+// Enumeration-safe: a single fixed string for every failure except the portal-lockout codes.
+// Mirrors the server's STAB-013 redaction — never reveal whether the account exists or the
+// password was wrong.
 const GENERIC_ERROR = 'Invalid username or password.';
+
+interface StatusError {
+  message: string;
+  severity: 'error' | 'warning';
+}
+
+const GENERIC: StatusError = { message: GENERIC_ERROR, severity: 'error' };
+
+/**
+ * Maps a failed Status Check to what the user sees. Only the two portal-lockout codes get their
+ * own (configurable) text, shared with the Change form via {@link errorMessage}: the server gives
+ * an unknown username the same lockout sequence as a real account (ADR-0003), so these codes do
+ * not reveal whether an account exists. Every other code collapses to the generic message.
+ */
+function statusError(result: ApiResult, alerts: ClientSettings['alerts']): StatusError {
+  const codes = result.errors?.map(e => e.errorCode) ?? [];
+  if (codes.includes(ApiErrorCode.PortalLockout))
+    return { message: errorMessage(ApiErrorCode.PortalLockout, alerts), severity: 'error' };
+  if (codes.includes(ApiErrorCode.ApproachingLockout))
+    return { message: errorMessage(ApiErrorCode.ApproachingLockout, alerts), severity: 'warning' };
+  return GENERIC;
+}
 
 const DOMAIN_DEFAULT_CAVEAT =
   ' (based on the domain default policy — your account may have a specific policy)';
@@ -52,7 +77,7 @@ export function StatusView({ settings, onChangePassword }: Props) {
   const [currentPassword, setCurrentPassword] = useState('');
   const [showCurrent, setShowCurrent] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<StatusError | null>(null);
   const [status, setStatus] = useState<StatusResponse | null>(null);
 
   const { executeRecaptcha } = useRecaptcha(
@@ -73,12 +98,13 @@ export function StatusView({ settings, onChangePassword }: Props) {
 
       if ('authenticated' in result && result.authenticated) {
         setStatus(result);
+      } else if ('errors' in result) {
+        setError(statusError(result, settings.alerts));
       } else {
-        // Any non-success collapses to the single generic message — no error-code branching.
-        setError(GENERIC_ERROR);
+        setError(GENERIC);
       }
     } catch {
-      setError(GENERIC_ERROR);
+      setError(GENERIC);
     } finally {
       setSubmitting(false);
     }
@@ -146,9 +172,9 @@ export function StatusView({ settings, onChangePassword }: Props) {
           InputProps={{ endAdornment: visibilityAdornment }}
         />
 
-        {/* Live region so screen readers announce the generic failure */}
+        {/* Live region so screen readers announce the failure */}
         <Box aria-live="assertive" aria-atomic="true">
-          {error && <Alert severity="error">{error}</Alert>}
+          {error && <Alert severity={error.severity}>{error.message}</Alert>}
         </Box>
 
         <Button

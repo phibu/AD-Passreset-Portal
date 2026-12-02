@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { StatusView } from './StatusView';
 import * as client from '../api/client';
 import type { ClientSettings } from '../types/settings';
+import { ApiErrorCode } from '../types/settings';
 
 const settings = { recaptcha: { enabled: false } } as unknown as ClientSettings;
 
@@ -96,6 +97,46 @@ describe('StatusView', () => {
     expect(screen.queryByText(/expires/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /change password/i })).not.toBeInTheDocument();
   });
+
+  describe('lockout codes', () => {
+    const lockoutSettings = {
+      ...settings,
+      alerts: {
+        errorApproachingLockout: 'Configured: one more try locks you out.',
+        errorPortalLockout: 'Configured: you are locked out for a while.',
+      },
+    } as ClientSettings;
+
+    async function submitWithError(errorCode: number) {
+      vi.spyOn(client, 'checkStatus').mockResolvedValue({ errors: [{ errorCode }] });
+      render(<StatusView settings={lockoutSettings} onChangePassword={() => {}} />);
+      fireEvent.change(screen.getByLabelText(/username/i), { target: { value: 'alice' } });
+      fireEvent.change(screen.getByLabelText(/current password/i), { target: { value: 'x' } });
+      fireEvent.click(screen.getByRole('button', { name: /check status/i }));
+    }
+
+    it('shows the configured approaching-lockout warning for ApproachingLockout', async () => {
+      await submitWithError(ApiErrorCode.ApproachingLockout);
+
+      expect(await screen.findByText('Configured: one more try locks you out.')).toBeInTheDocument();
+      expect(screen.queryByText(/invalid username or password/i)).not.toBeInTheDocument();
+    });
+
+    it('shows the configured portal-lockout message for PortalLockout', async () => {
+      await submitWithError(ApiErrorCode.PortalLockout);
+
+      expect(await screen.findByText('Configured: you are locked out for a while.')).toBeInTheDocument();
+      expect(screen.queryByText(/invalid username or password/i)).not.toBeInTheDocument();
+    });
+
+    it('keeps the single generic message for a non-lockout code such as UserNotFound', async () => {
+      await submitWithError(ApiErrorCode.UserNotFound);
+
+      expect(await screen.findByText(/invalid username or password/i)).toBeInTheDocument();
+      expect(screen.queryByText(/configured:/i)).not.toBeInTheDocument();
+    });
+  });
+
   it('uses the configured requirement text in the policy panel (issue #114)', async () => {
     vi.spyOn(client, 'checkStatus').mockResolvedValue({
       authenticated: true,
