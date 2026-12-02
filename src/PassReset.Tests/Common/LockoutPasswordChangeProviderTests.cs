@@ -1,9 +1,8 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using PassReset.Common;
-using PassReset.PasswordProvider;
 
-namespace PassReset.Tests.Windows.PasswordProvider;
+namespace PassReset.Tests.Common;
 
 /// <summary>
 /// Verifies the per-username portal lockout decorator: threshold upgrade to

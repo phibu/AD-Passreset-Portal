@@ -3,7 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using PassReset.Web.Models;
 using PassReset.Web.Services;
-using PassReset.Tests.Windows.Fakes;
+using PassReset.Tests.Fakes;
 using Xunit;
 
 namespace PassReset.Tests.Windows.Web.Services;

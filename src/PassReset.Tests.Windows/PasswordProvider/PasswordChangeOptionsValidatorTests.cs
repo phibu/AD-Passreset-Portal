@@ -1,5 +1,4 @@
 using PassReset.Common;
-using PassReset.PasswordProvider;
 
 namespace PassReset.Tests.Windows.PasswordProvider;
 

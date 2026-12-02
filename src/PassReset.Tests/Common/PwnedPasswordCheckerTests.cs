@@ -1,8 +1,8 @@
 using System.Net;
-using PassReset.PasswordProvider;
-using PassReset.Tests.Windows.Fakes;
+using PassReset.Common;
+using PassReset.Tests.Fakes;
 
-namespace PassReset.Tests.Windows.PasswordProvider;
+namespace PassReset.Tests.Common;
 
 /// <summary>
 /// Exercises the HIBP k-anonymity client end-to-end against a <see cref="FakeHttpMessageHandler"/>

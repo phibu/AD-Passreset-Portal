@@ -92,6 +92,62 @@ jobs:
         working-directory: src/PassReset.Web/ClientApp
         run: npm run build
 
+  # Proves the Linux / Docker (LDAP Provider Mode) support the README advertises:
+  # the cross-platform projects, web host included, build and test on Linux, and the
+  # host starts with ProviderMode=Auto and wires the LDAP adapter. The Windows-only
+  # projects (net10.0-windows) are excluded by PassReset.CrossPlatform.slnf.
+  build-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6.0.2
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5.2.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore .NET dependencies
+        run: dotnet restore src/PassReset.CrossPlatform.slnf
+
+      - name: Build cross-platform projects
+        run: dotnet build src/PassReset.CrossPlatform.slnf --no-restore --configuration Release
+
+      # PassReset.Tests.Integration.Ldap is in the filter too; it skips itself unless
+      # PASSRESET_INTEGRATION_LDAP=1 (the Samba job in tests.yml sets that).
+      - name: Cross-platform unit tests
+        run: dotnet test src/PassReset.CrossPlatform.slnf --no-build --configuration Release
+
+      - name: Smoke start (ProviderMode=Auto wires the LDAP adapter)
+        working-directory: src/PassReset.Web
+        env:
+          ASPNETCORE_ENVIRONMENT: Production
+          Kestrel__Endpoints__Https__Url: http://127.0.0.1:5080
+          WebSettings__EnableHttpsRedirect: 'false'
+          # No directory to reach in CI; the probe would report unhealthy.
+          HealthCheckSettings__DisableAdConnectivityProbe: 'true'
+          PasswordChangeOptions__ProviderMode: Auto
+          PasswordChangeOptions__UseAutomaticContext: 'false'
+          PasswordChangeOptions__LdapHostnames__0: ldap.example.invalid
+          PasswordChangeOptions__BaseDn: DC=example,DC=com
+          PasswordChangeOptions__ServiceAccountDn: CN=svc,DC=example,DC=com
+          PasswordChangeOptions__ServiceAccountPassword: not-a-secret
+        run: |
+          dotnet bin/Release/net10.0/PassReset.Web.dll > smoke.log 2>&1 &
+          pid=$!
+          trap 'kill $pid 2>/dev/null || true' EXIT
+          code=000
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5080/api/health || true)
+            [ "$code" = "200" ] && break
+            sleep 1
+          done
+          cat smoke.log
+          [ "$code" = "200" ] || { echo "::error::Host did not answer /api/health with 200 (last: $code)"; exit 1; }
+          grep -q 'DirectoryAdapter: LdapPasswordChangeProvider' smoke.log \
+            || { echo "::error::ProviderMode=Auto did not wire the LDAP adapter on Linux"; exit 1; }
+          echo "Smoke start OK: Auto -> LdapPasswordChangeProvider"
+
   powershell-quality:
     runs-on: windows-latest
     steps:

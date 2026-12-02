@@ -6,7 +6,6 @@ using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Options;
 using PassReset.Common;
 using PassReset.Common.ChangeFlow;
-using PassReset.PasswordProvider;
 using PassReset.PasswordProvider.Ldap;
 using PassReset.Web.Configuration;
 using PassReset.Web.Helpers;
@@ -332,8 +331,8 @@ try
     {
         builder.Services.AddSingleton<PassReset.PasswordProvider.IPrincipalContextFactory,
                                       PassReset.PasswordProvider.DefaultPrincipalContextFactory>();
-        builder.Services.AddSingleton<PasswordChangeProvider>();
-        adapterType = typeof(PasswordChangeProvider);
+        builder.Services.AddSingleton<PassReset.PasswordProvider.PasswordChangeProvider>();
+        adapterType = typeof(PassReset.PasswordProvider.PasswordChangeProvider);
         builder.Services.AddTransient<IEmailService, SmtpEmailService>();
         // Health probe — Windows domain-joined PrincipalContext check.
         builder.Services.AddSingleton<IAdConnectivityProbe, PassReset.PasswordProvider.DomainJoinedProbe>();
@@ -523,9 +522,12 @@ try
     // ─── Build app ────────────────────────────────────────────────────────────────
     var app = builder.Build();
 
+    // The build-linux smoke step in .github/workflows/ci.yml greps this line for
+    // "DirectoryAdapter: LdapPasswordChangeProvider". Update it if you reword this.
     Log.Information(
-        "PassReset starting. HostingMode: {HostingMode}. Process: {Process}. Endpoint: {Urls}.",
+        "PassReset starting. HostingMode: {HostingMode}. DirectoryAdapter: {DirectoryAdapter}. Process: {Process}. Endpoint: {Urls}.",
         hostingMode,
+        adapterType.Name,
         System.Diagnostics.Process.GetCurrentProcess().ProcessName,
         string.Join(", ", app.Urls.DefaultIfEmpty("(not yet bound)")));
 

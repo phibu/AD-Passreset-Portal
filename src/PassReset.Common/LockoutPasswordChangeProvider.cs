@@ -1,9 +1,8 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using PassReset.Common;
 
-namespace PassReset.PasswordProvider;
+namespace PassReset.Common;
 
 /// <summary>
 /// Exposes lockout diagnostics for health monitoring.

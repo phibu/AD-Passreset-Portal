@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 
-namespace PassReset.PasswordProvider;
+namespace PassReset.Common;
 
 /// <summary>
 /// Checks a password against the HaveIBeenPwned k-anonymity API.

@@ -1,0 +1,12 @@
+{
+  "solution": {
+    "path": "PassReset.sln",
+    "projects": [
+      "PassReset.Common\\PassReset.Common.csproj",
+      "PassReset.PasswordProvider.Ldap\\PassReset.PasswordProvider.Ldap.csproj",
+      "PassReset.Web\\PassReset.Web.csproj",
+      "PassReset.Tests\\PassReset.Tests.csproj",
+      "PassReset.Tests.Integration.Ldap\\PassReset.Tests.Integration.Ldap.csproj"
+    ]
+  }
+}
