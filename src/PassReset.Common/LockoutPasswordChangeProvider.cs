@@ -45,7 +45,7 @@ public interface ILockoutDiagnostics
 /// are used, each maintains an independent counter, effectively multiplying the lockout
 /// threshold. A periodic timer evicts expired entries to prevent unbounded memory growth.
 /// </summary>
-public sealed class LockoutPasswordChangeProvider : IPasswordChanger, ILockoutDiagnostics, IDisposable
+public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordStatusReader, ILockoutDiagnostics, IDisposable
 {
     private const string CacheKeyPrefix = "portal_lockout:";
 
@@ -55,18 +55,32 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, ILockoutDi
         = new(StringComparer.Ordinal);
 
     private readonly IPasswordChanger _inner;
+    private readonly IPasswordStatusReader? _statusInner;
     private readonly PasswordChangeOptions _options;
     private readonly ILogger<LockoutPasswordChangeProvider> _logger;
+    private readonly TimeProvider _time;
     private readonly Timer _cleanupTimer;
 
+    /// <param name="inner">The Password Changer to protect.</param>
+    /// <param name="options">Threshold and window.</param>
+    /// <param name="logger">Logger.</param>
+    /// <param name="statusInner">
+    /// The Password Status Reader to protect with the SAME counter (ADR-0002). Null leaves the
+    /// status path unwired: calling it then throws <see cref="InvalidOperationException"/>.
+    /// </param>
+    /// <param name="timeProvider">Clock for the lockout window; defaults to the system clock.</param>
     public LockoutPasswordChangeProvider(
         IPasswordChanger inner,
         IOptions<PasswordChangeOptions> options,
-        ILogger<LockoutPasswordChangeProvider> logger)
+        ILogger<LockoutPasswordChangeProvider> logger,
+        IPasswordStatusReader? statusInner = null,
+        TimeProvider? timeProvider = null)
     {
-        _inner   = inner;
-        _options = options.Value;
-        _logger  = logger;
+        _inner       = inner;
+        _statusInner = statusInner;
+        _options     = options.Value;
+        _logger      = logger;
+        _time        = timeProvider ?? TimeProvider.System;
 
         // Sweep expired entries every 5 minutes to prevent unbounded dictionary growth.
         _cleanupTimer = new Timer(_ => EvictExpiredEntries(), null,
@@ -76,61 +90,109 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, ILockoutDi
     public void Dispose() => _cleanupTimer.Dispose();
 
     /// <inheritdoc />
-    public int ActiveEntries => _counters.Count(kvp => DateTimeOffset.UtcNow < kvp.Value.Expiry);
+    public int ActiveEntries => _counters.Count(kvp => _time.GetUtcNow() < kvp.Value.Expiry);
 
     /// <inheritdoc />
     public async Task<ApiErrorItem?> PerformPasswordChangeAsync(string username, string currentPassword, string newPassword)
     {
-        var threshold = _options.PortalLockoutThreshold;
-
-        if (threshold > 0)
-        {
-            var key = BuildCacheKey(username);
-            var now = DateTimeOffset.UtcNow;
-
-            if (_counters.TryGetValue(key, out var entry)
-                && now < entry.Expiry
-                && entry.Count >= threshold)
-            {
-                _logger.LogWarning(
-                    "Portal lockout active for {Username} — {Count}/{Threshold} failures in window, AD not contacted",
-                    username, entry.Count, threshold);
-
-                return new ApiErrorItem(ApiErrorCode.PortalLockout);
-            }
-        }
+        if (IsLockedOut(username))
+            return new ApiErrorItem(ApiErrorCode.PortalLockout);
 
         var result = await _inner.PerformPasswordChangeAsync(username, currentPassword, newPassword);
 
-        if (threshold > 0)
+        if (_options.PortalLockoutThreshold > 0)
         {
-            var key = BuildCacheKey(username);
-            var now = DateTimeOffset.UtcNow;
-
             if (result?.ErrorCode == ApiErrorCode.InvalidCredentials)
             {
-                var newCount = IncrementCounter(key, now);
-
-                _logger.LogWarning(
-                    "Portal failure counter for {Username}: {Count}/{Threshold}",
-                    username, newCount, threshold);
-
-                // Warn on the attempt that hits the threshold exactly: the *next* attempt
-                // will be blocked. This ensures "one more attempt will lock you out" is accurate.
-                if (newCount == threshold)
+                if (RecordFailure(username))
                     return new ApiErrorItem(ApiErrorCode.ApproachingLockout);
             }
             else if (result is null)
             {
                 // Successful password change — reset the counter immediately.
-                _counters.TryRemove(key, out _);
+                // A successful Status Check does NOT reset (ADR-0002).
+                _counters.TryRemove(BuildCacheKey(username), out _);
             }
         }
 
         return result;
     }
 
+    /// <summary>
+    /// Status Check path (ADR-0002): a wrong current password counts toward the same
+    /// per-account counter as a Password Change, and a locked account gets
+    /// <see cref="ApiErrorCode.PortalLockout"/> without a bind. Success leaves the counter alone.
+    /// </summary>
+    public async Task<PasswordStatus> GetUserPasswordStatusAsync(string username, string currentPassword)
+    {
+        var statusInner = StatusInner;
+
+        if (IsLockedOut(username))
+            return Failure(ApiErrorCode.PortalLockout);
+
+        var status = await statusInner.GetUserPasswordStatusAsync(username, currentPassword);
+
+        // Mirror the Status Check Flow: an unauthenticated result with no code is InvalidCredentials.
+        if (_options.PortalLockoutThreshold > 0
+            && !status.Authenticated
+            && (status.Error ?? ApiErrorCode.InvalidCredentials) == ApiErrorCode.InvalidCredentials
+            && RecordFailure(username))
+        {
+            return Failure(ApiErrorCode.ApproachingLockout);
+        }
+
+        return status;
+    }
+
+    /// <inheritdoc />
+    public Task<PasswordPolicy?> GetEffectivePasswordPolicyAsync() =>
+        StatusInner.GetEffectivePasswordPolicyAsync();
+
     // ─── Private helpers ──────────────────────────────────────────────────────
+
+    private IPasswordStatusReader StatusInner => _statusInner
+        ?? throw new InvalidOperationException(
+            "LockoutPasswordChangeProvider was built without a status reader; pass statusInner to wire the Status Check path.");
+
+    private static PasswordStatus Failure(ApiErrorCode code) =>
+        new(Authenticated: false, Error: code, ExpiresUtc: null, NeverExpires: false,
+            Source: ExpirySource.Unknown, Policy: null);
+
+    /// <summary>True when the account has reached the threshold inside the current window.</summary>
+    private bool IsLockedOut(string username)
+    {
+        var threshold = _options.PortalLockoutThreshold;
+        if (threshold <= 0)
+            return false;
+
+        if (_counters.TryGetValue(BuildCacheKey(username), out var entry)
+            && _time.GetUtcNow() < entry.Expiry
+            && entry.Count >= threshold)
+        {
+            _logger.LogWarning(
+                "Portal lockout active for {Username} — {Count}/{Threshold} failures in window, AD not contacted",
+                username, entry.Count, threshold);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Counts one wrong-password failure. Returns true on the attempt that hits the threshold
+    /// exactly: the *next* attempt will be blocked, so "one more attempt will lock you out" is accurate.
+    /// </summary>
+    private bool RecordFailure(string username)
+    {
+        var threshold = _options.PortalLockoutThreshold;
+        var newCount = IncrementCounter(BuildCacheKey(username), _time.GetUtcNow());
+
+        _logger.LogWarning(
+            "Portal failure counter for {Username}: {Count}/{Threshold}",
+            username, newCount, threshold);
+
+        return newCount == threshold;
+    }
 
     /// <summary>
     /// Atomically increments the failure counter for <paramref name="key"/>.
@@ -170,7 +232,7 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, ILockoutDi
 
     private void EvictExpiredEntries()
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _time.GetUtcNow();
         var evicted = 0;
 
         _logger.LogDebug("lockout-eviction: sweep-start active={Active}", _counters.Count);

@@ -362,14 +362,16 @@ try
     builder.Services.AddSingleton<PassReset.Common.LocalPolicy.LocalPwnedPasswordsChecker>();
 
     // ─── Shared provider wiring (registered ONCE, independent of the branch above) ──
-    // Lockout decorator wraps whichever concrete adapter the branch selected.
+    // Lockout decorator wraps whichever concrete adapter the branch selected — BOTH credentialed
+    // seams (change + status) share its one per-account counter (ADR-0002).
     builder.Services.AddSingleton<LockoutPasswordChangeProvider>(sp =>
         new LockoutPasswordChangeProvider(
             (IPasswordChanger)sp.GetRequiredService(adapterType),
             sp.GetRequiredService<IOptions<PasswordChangeOptions>>(),
-            sp.GetRequiredService<ILogger<LockoutPasswordChangeProvider>>()));
+            sp.GetRequiredService<ILogger<LockoutPasswordChangeProvider>>(),
+            statusInner: (IPasswordStatusReader)sp.GetRequiredService(adapterType)));
 
-    // Change seam: LocalPolicy( Lockout( adapter ) ) — only the credentialed write path is decorated.
+    // Change seam: LocalPolicy( Lockout( adapter ) ).
     builder.Services.AddSingleton<IPasswordChanger>(sp =>
     {
         var lockout = sp.GetRequiredService<LockoutPasswordChangeProvider>();
@@ -379,10 +381,11 @@ try
         return new PassReset.Common.LocalPolicy.LocalPolicyPasswordChangeProvider(lockout, banned, pwned, log);
     });
 
-    // Status + Directory seams: the selected adapter implements both. One centralized cast each
-    // off `adapterType` — replaces the former cross-seam downcast on the resolver's return value.
+    // Status seam: Lockout( adapter ) — wrong current passwords count toward the portal lockout.
     builder.Services.AddSingleton<IPasswordStatusReader>(sp =>
-        (IPasswordStatusReader)sp.GetRequiredService(adapterType));
+        sp.GetRequiredService<LockoutPasswordChangeProvider>());
+
+    // Directory seam: the selected adapter implements it. One centralized cast off `adapterType`.
     builder.Services.AddSingleton<IDirectoryUserReader>(sp =>
         (IDirectoryUserReader)sp.GetRequiredService(adapterType));
 

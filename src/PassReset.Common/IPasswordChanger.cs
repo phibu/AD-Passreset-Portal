@@ -2,8 +2,8 @@ namespace PassReset.Common;
 
 /// <summary>
 /// The Password Changer seam: the credentialed write path. Authenticates the user with
-/// their current password and changes their own password. The only seam wrapped by the
-/// lockout and Local Policy decorators.
+/// their current password and changes their own password. Wrapped by the lockout and
+/// Local Policy decorators (the lockout decorator also wraps the Password Status Reader).
 /// </summary>
 public interface IPasswordChanger
 {

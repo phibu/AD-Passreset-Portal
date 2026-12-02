@@ -28,14 +28,14 @@ The selector (`Auto` | `Windows` | `Ldap`) that decides which directory adapter 
 
 ## Provider Seams
 
-The portal's interaction with Active Directory is exposed as three distinct responsibilities, each its own seam. A single directory adapter (chosen by [[Provider Mode]]) satisfies all three; only the Change seam is decorated (lockout, local policy).
+The portal's interaction with Active Directory is exposed as three distinct responsibilities, each its own seam. A single directory adapter (chosen by [[Provider Mode]]) satisfies all three. Both credentialed seams (Change and Status) go through the lockout decorator, which keeps one per-account counter for both (ADR-0002); only the Change seam also gets Local Policy.
 
 **Password Changer**:
-The credentialed write path: authenticate the user and change their own password. The only seam wrapped by the lockout and Local Policy decorators.
+The credentialed write path: authenticate the user and change their own password. Wrapped by the lockout and Local Policy decorators.
 _Avoid_: PasswordChangeProvider (that is one adapter, not the seam)
 
 **Password Status Reader**:
-The credentialed read path serving a Status Check: authenticate and return resolved expiry plus the effective AD password policy. Read-only; never mutates.
+The credentialed read path serving a Status Check: authenticate and return resolved expiry plus the effective AD password policy. Never mutates the directory. Wrapped by the lockout decorator: a wrong current password counts toward the same portal lockout as a Password Change, and a successful read does not reset it (ADR-0002).
 _Avoid_: status provider, policy provider
 
 **Directory User Reader**:

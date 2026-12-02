@@ -2,7 +2,8 @@ namespace PassReset.Common;
 
 /// <summary>
 /// The Password Status Reader seam: the credentialed read path serving a Status Check.
-/// Authenticates and returns resolved expiry plus the effective AD policy. Read-only.
+/// Authenticates and returns resolved expiry plus the effective AD policy. Never mutates the
+/// directory; wrong current passwords count toward the portal lockout (ADR-0002).
 /// </summary>
 public interface IPasswordStatusReader
 {
