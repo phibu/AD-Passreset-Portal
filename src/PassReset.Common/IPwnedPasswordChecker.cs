@@ -1,4 +1,4 @@
-namespace PassReset.PasswordProvider;
+namespace PassReset.Common;
 
 /// <summary>
 /// Abstraction for the HaveIBeenPwned k-anonymity password-breach checker.
@@ -8,7 +8,7 @@ namespace PassReset.PasswordProvider;
 ///     so the <b>caller</b> (typically the browser) can perform the suffix match locally. The server never
 ///     learns which suffix matched.</description></item>
 ///   <item><description><see cref="IsPwnedPasswordAsync"/> — submit-time full-password check used by
-///     <see cref="PasswordChangeProvider"/>. Performs the suffix match server-side.</description></item>
+///     the Windows directory adapter (<c>PasswordChangeProvider</c>). Performs the suffix match server-side.</description></item>
 /// </list>
 /// </summary>
 public interface IPwnedPasswordChecker

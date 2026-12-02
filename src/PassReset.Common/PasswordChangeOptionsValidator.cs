@@ -1,8 +1,7 @@
 using Microsoft.Extensions.Options;
-using PassReset.Common;
 using PassReset.Common.LocalPolicy;
 
-namespace PassReset.PasswordProvider;
+namespace PassReset.Common;
 
 /// <summary>
 /// Validates <see cref="PasswordChangeOptions"/> at application startup so that
