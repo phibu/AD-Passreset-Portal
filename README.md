@@ -115,7 +115,7 @@ The most commonly changed keys:
 | Key | What it controls |
 |---|---|
 | `PasswordChangeOptions.AllowedUsernameAttributes` | Which username formats users can enter: `samaccountname`, `userprincipalname`, or `mail` |
-| `PasswordChangeOptions.PortalLockoutThreshold` | Wrong-password attempts before the portal blocks the user (default: `3`) |
+| `PasswordChangeOptions.PortalLockoutThreshold` | Failed sign-in attempts (wrong password or unknown username) before the portal blocks the username (default: `3`) |
 | `PasswordChangeOptions.PortalLockoutWindow` | How long the portal block lasts (default: `"00:30:00"` — 30 minutes) |
 | `PasswordChangeOptions.UseAutomaticContext` | Set `true` on a domain-joined server — no LDAP credentials needed |
 | `SmtpSettings.Host` | SMTP relay hostname — leave empty to disable all email |

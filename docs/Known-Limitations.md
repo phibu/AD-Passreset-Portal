@@ -12,6 +12,8 @@ This document lists known constraints and design trade-offs in PassReset. These 
 
 - **State lost on recycle**: IIS app pool recycles (default: every 29 hours) reset all lockout counters. An attacker who can predict the recycle schedule could time brute-force attempts to bypass lockout. AD's own lockout policy provides a backstop.
 
+- **Bounded lockout store**: The lockout store holds at most 100,000 entries (about 10 MB). Above 10,000 entries, the 5-minute sweep evicts entries that are still below the threshold, oldest first, so a flood of failures can reset a partial count. It never evicts an active lockout. At 100,000 entries, failures for usernames that have no entry are not counted until the next sweep frees space. See [ADR-0003](adr/0003-portal-lockout-counting-and-store-bounds.md).
+
 - **No zero-downtime deployment**: The installer stops the IIS site during file copy and restarts it after. There is a brief interruption during upgrades. For zero-downtime, a load balancer with two servers would be needed.
 
 ## Authentication
@@ -23,6 +25,8 @@ This document lists known constraints and design trade-offs in PassReset. These 
 - **No passwordless authentication**: Users must know their current password to change it. If a user has forgotten their password entirely, they need helpdesk assistance.
 
 - **STAB-013 wire-vs-SIEM divergence**: In Production, the API collapses `InvalidCredentials` and `UserNotFound` error responses to `ApiErrorCode.Generic` (0) on the wire to resist account-enumeration. SIEM events retain the granular distinction (one shared mapping, `SiemEventMapping.FromErrorCode`, used by both the Password Change and the Status Check) so SOC operators can still triage the two failure modes from syslog alone. In Development/Test environments, specific codes are preserved for debugging (D-03).
+
+- **Response timing can differ between unknown and real accounts**: An unknown username and a real account get the same response codes, including the same portal lockout sequence (ADR-0003). The time to answer can still differ, because a real account needs a bind and an unknown one fails at the lookup. The portal does not equalise response times.
 
 ## Password Policy
 

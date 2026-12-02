@@ -21,7 +21,10 @@ public class StatusCheckLockoutTests
     private const int Threshold = 3;
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(30);
 
-    /// <summary>Directory stand-in: one account whose current password is <see cref="Good"/>.</summary>
+    /// <summary>
+    /// Directory stand-in: one account (<see cref="User"/>) whose current password is
+    /// <see cref="Good"/>. Any other username does not exist.
+    /// </summary>
     private sealed class StubAdapter : IPasswordChanger, IPasswordStatusReader
     {
         public int Binds { get; private set; }
@@ -29,12 +32,14 @@ public class StatusCheckLockoutTests
         public Task<ApiErrorItem?> PerformPasswordChangeAsync(string username, string currentPassword, string newPassword)
         {
             Binds++;
+            if (username != User) return Task.FromResult<ApiErrorItem?>(new ApiErrorItem(ApiErrorCode.UserNotFound));
             return Task.FromResult(currentPassword == Good ? null : new ApiErrorItem(ApiErrorCode.InvalidCredentials));
         }
 
         public Task<PasswordStatus> GetUserPasswordStatusAsync(string username, string currentPassword)
         {
             Binds++;
+            if (username != User) return Task.FromResult(PasswordStatus.Failed(ApiErrorCode.UserNotFound));
             return Task.FromResult(currentPassword == Good
                 ? new PasswordStatus(true, null, null, true, ExpirySource.Resolved, null)
                 : PasswordStatus.Failed(ApiErrorCode.InvalidCredentials));
@@ -64,7 +69,8 @@ public class StatusCheckLockoutTests
     }
 
     private sealed record Harness(
-        ChangePasswordFlow Change, StatusCheckFlow Status, StubAdapter Adapter, ISiemService Siem, ManualClock Clock);
+        ChangePasswordFlow Change, StatusCheckFlow Status, StubAdapter Adapter, ISiemService Siem, ManualClock Clock,
+        LockoutPasswordChangeProvider Lockout);
 
     private static Harness Build()
     {
@@ -84,16 +90,16 @@ public class StatusCheckLockoutTests
         var change = new ChangePasswordFlow(lockout, recaptcha, siem, new PassthroughRedactor(), settings);
         var status = new StatusCheckFlow(lockout, recaptcha, siem, new PassthroughRedactor(), settings,
             NullLogger<StatusCheckFlow>.Instance);
-        return new Harness(change, status, adapter, siem, clock);
+        return new Harness(change, status, adapter, siem, clock, lockout);
     }
 
     private static RequestContext Ctx() => new(ClientIp: "10.0.0.1", TraceId: "trace-1");
 
-    private static Task<StatusCheckOutcome> Check(Harness h, string password) =>
-        h.Status.HandleAsync(new StatusCheckRequest(User, password) { Recaptcha = "tok" }, Ctx());
+    private static Task<StatusCheckOutcome> Check(Harness h, string password, string user = User) =>
+        h.Status.HandleAsync(new StatusCheckRequest(user, password) { Recaptcha = "tok" }, Ctx());
 
-    private static Task<ChangePasswordOutcome> Change(Harness h, string password) =>
-        h.Change.HandleAsync(new ChangePasswordRequest(User, password, "BrandNewP@ss123") { Recaptcha = "tok" }, Ctx());
+    private static Task<ChangePasswordOutcome> Change(Harness h, string password, string user = User) =>
+        h.Change.HandleAsync(new ChangePasswordRequest(user, password, "BrandNewP@ss123") { Recaptcha = "tok" }, Ctx());
 
     [Fact]
     public async Task FailedStatusChecks_WarnAtThreshold_ThenLockOutWithoutBinding()
@@ -199,12 +205,76 @@ public class StatusCheckLockoutTests
         var h = Build();
         var reader = Substitute.For<IPasswordStatusReader>();
         reader.GetUserPasswordStatusAsync(default!, default!).ReturnsForAnyArgs(
-            PasswordStatus.Failed(ApiErrorCode.UserNotFound));
+            PasswordStatus.Failed(ApiErrorCode.Generic));
         var lockout = new LockoutPasswordChangeProvider(h.Adapter, reader,
             Options.Create(new PasswordChangeOptions { PortalLockoutThreshold = Threshold, PortalLockoutWindow = Window }),
             NullLogger<LockoutPasswordChangeProvider>.Instance);
 
         for (var i = 0; i < Threshold + 1; i++)
-            Assert.Equal(ApiErrorCode.UserNotFound, (await lockout.GetUserPasswordStatusAsync(User, Bad)).Error);
+            Assert.Equal(ApiErrorCode.Generic, (await lockout.GetUserPasswordStatusAsync(User, Bad)).Error);
+    }
+
+    /// <summary>One failure each for <paramref name="count"/> distinct usernames.</summary>
+    private static async Task Flood(Harness h, int count)
+    {
+        for (var i = 0; i < count; i++)
+            await h.Lockout.PerformPasswordChangeAsync($"flood{i}", Bad, "BrandNewP@ss123");
+    }
+
+    [Fact]
+    public async Task Sweep_OverTheSoftCap_KeepsAnActiveLockout()
+    {
+        var h = Build();
+        for (var i = 0; i < Threshold; i++)
+            await Check(h, Bad);
+        h.Clock.Advance(TimeSpan.FromSeconds(1)); // the locked entry is now the oldest
+
+        await Flood(h, LockoutPasswordChangeProvider.SoftCap + 1);
+        h.Lockout.SweepEntries();
+
+        Assert.Equal(ApiErrorCode.PortalLockout, (await Check(h, Good)).Error?.ErrorCode);
+        Assert.Equal(ApiErrorCode.PortalLockout, (await Change(h, Good)).Error?.ErrorCode);
+    }
+
+    private const string Unknown = "nobody";
+
+    [Fact]
+    public async Task UnknownUser_StatusChecks_GetTheSameLockoutSequenceAsARealAccount()
+    {
+        var h = Build();
+
+        var codes = new List<ApiErrorCode?>();
+        for (var i = 0; i < Threshold + 1; i++)
+            codes.Add((await Check(h, Bad, Unknown)).Error?.ErrorCode);
+
+        Assert.Equal(
+            [ApiErrorCode.UserNotFound, ApiErrorCode.UserNotFound, ApiErrorCode.ApproachingLockout, ApiErrorCode.PortalLockout],
+            codes);
+    }
+
+    [Fact]
+    public async Task UnknownUser_Changes_GetTheSameLockoutSequenceAsARealAccount()
+    {
+        var h = Build();
+
+        var codes = new List<ApiErrorCode?>();
+        for (var i = 0; i < Threshold + 1; i++)
+            codes.Add((await Change(h, Bad, Unknown)).Error?.ErrorCode);
+
+        Assert.Equal(
+            [ApiErrorCode.UserNotFound, ApiErrorCode.UserNotFound, ApiErrorCode.ApproachingLockout, ApiErrorCode.PortalLockout],
+            codes);
+    }
+
+    [Fact]
+    public async Task UnknownUser_SiemKeepsThePreciseCodeForEachCountedFailure()
+    {
+        var h = Build();
+
+        await Check(h, Bad, Unknown);
+        await Change(h, Bad, Unknown);
+
+        h.Siem.Received(2).LogEvent(Arg.Is<AuditEvent>(e => e.EventType == SiemEventType.UserNotFound));
+        h.Siem.DidNotReceive().LogEvent(Arg.Is<AuditEvent>(e => e.EventType == SiemEventType.InvalidCredentials));
     }
 }

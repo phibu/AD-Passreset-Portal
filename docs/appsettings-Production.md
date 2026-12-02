@@ -217,7 +217,7 @@ If you change `path`, ensure the app pool identity has `Modify` rights on the pa
 | `UseAutomaticContext` | bool | `true` | `true` = domain-joined server, uses machine credentials automatically. `false` = supply `LdapHostnames`, `LdapUsername`, `LdapPassword`. |
 | `AllowedUsernameAttributes` | string[] | `["samaccountname"]` | AD attributes tried in order when looking up a user. Options: `samaccountname`, `userprincipalname`, `mail`. |
 | `IdTypeForUser` | string | `UserPrincipalName` | How the user identity is bound after lookup. Options: `UserPrincipalName`, `SamAccountName`, `DistinguishedName`, `Sid`, `Guid`, `Name`. |
-| `PortalLockoutThreshold` | int | `3` | Number of consecutive wrong-password attempts before the portal blocks further attempts (without touching AD). `0` = disabled. |
+| `PortalLockoutThreshold` | int | `3` | Number of failed sign-in attempts (wrong password or unknown username) within `PortalLockoutWindow` before the portal blocks further attempts (without touching AD). `0` = disabled. |
 | `PortalLockoutWindow` | string | `"00:30:00"` | Duration of the portal lockout window (`hh:mm:ss`). The window is absolute — it starts at the first failure and is not reset by subsequent attempts. |
 | `DefaultDomain` | string | `""` | Appended to bare usernames (e.g. `jsmith` → `jsmith@yourdomain.com`) when `IdTypeForUser` is `UserPrincipalName`. |
 | `ClearMustChangePasswordFlag` | bool | `true` | Clears the "must change password at next logon" AD flag after a successful change. |

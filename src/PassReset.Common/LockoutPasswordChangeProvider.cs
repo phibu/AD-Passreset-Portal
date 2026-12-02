@@ -27,7 +27,11 @@ public interface ILockoutDiagnostics
 ///
 /// Threshold semantics (example: threshold = 3):
 ///   failures 1–2  → request is passed through to the inner provider
-///   failure  3    → inner provider is called; on InvalidCredentials the response is
+/// A failure is <see cref="ApiErrorCode.InvalidCredentials"/> or <see cref="ApiErrorCode.UserNotFound"/>:
+/// an unknown username counts like a wrong password, so the lockout codes do not reveal
+/// whether an account exists.
+///
+///   failure  3    → inner provider is called; on a failure the response is
 ///                   upgraded to <see cref="ApiErrorCode.ApproachingLockout"/> to signal
 ///                   the UI to show a warning banner ("next attempt will lock you out")
 ///   failure  4+   → <see cref="ApiErrorCode.PortalLockout"/> is returned immediately
@@ -44,11 +48,25 @@ public interface ILockoutDiagnostics
 /// application pool recycle. The IIS app pool <c>MaxProcesses</c> must remain at 1
 /// (the default) to ensure consistent lockout enforcement. If multiple worker processes
 /// are used, each maintains an independent counter, effectively multiplying the lockout
-/// threshold. A periodic timer evicts expired entries to prevent unbounded memory growth.
+/// threshold.
+///
+/// <b>Memory bound:</b> a timer sweeps the store every 5 minutes. It removes expired entries;
+/// above <see cref="SoftCap"/> entries it also evicts live entries <em>below</em> the threshold,
+/// oldest first, down to 75% of the cap. It never evicts a locked entry inside its window. At
+/// <see cref="HardCap"/> entries, a failure for a username without an entry is not stored.
 /// </summary>
 public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordStatusReader, ILockoutDiagnostics, IDisposable
 {
     private const string CacheKeyPrefix = "portal_lockout:";
+
+    /// <summary>Entry count above which a sweep starts to evict live entries.</summary>
+    internal const int SoftCap = 10_000;
+
+    /// <summary>
+    /// Upper bound on stored entries (about 100 bytes each, so roughly 10 MB). At the bound a
+    /// failure for a username that has no entry is not stored; existing entries keep counting.
+    /// </summary>
+    internal const int HardCap = 100_000;
 
     // Thread-safe counter store: key → (failure count, absolute expiry).
     // Using ConcurrentDictionary + AddOrUpdate guarantees atomic increment without locks.
@@ -82,7 +100,7 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
         _time        = timeProvider ?? TimeProvider.System;
 
         // Sweep expired entries every 5 minutes to prevent unbounded dictionary growth.
-        _cleanupTimer = new Timer(_ => EvictExpiredEntries(), null,
+        _cleanupTimer = new Timer(_ => SweepEntries(), null,
             TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
     }
 
@@ -101,7 +119,7 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
 
         if (_options.PortalLockoutThreshold > 0)
         {
-            if (result?.ErrorCode == ApiErrorCode.InvalidCredentials)
+            if (IsCountedFailure(result?.ErrorCode))
             {
                 if (RecordFailure(username))
                     return new ApiErrorItem(ApiErrorCode.ApproachingLockout);
@@ -133,7 +151,7 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
         var status = await _statusInner.GetUserPasswordStatusAsync(username, currentPassword);
 
         if (_options.PortalLockoutThreshold > 0
-            && status.FailureCode == ApiErrorCode.InvalidCredentials
+            && IsCountedFailure(status.FailureCode)
             && RecordFailure(username))
         {
             return PasswordStatus.Failed(ApiErrorCode.ApproachingLockout);
@@ -147,6 +165,15 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
         _statusInner.GetEffectivePasswordPolicyAsync();
 
     // ─── Private helpers ──────────────────────────────────────────────────────
+
+    /// <summary>
+    /// A credential failure that counts toward the lockout. <see cref="ApiErrorCode.UserNotFound"/>
+    /// counts like <see cref="ApiErrorCode.InvalidCredentials"/>, so an unknown username gets the
+    /// same ApproachingLockout / PortalLockout sequence as a real account and the lockout codes
+    /// (which Error Redaction does not redact) do not reveal whether an account exists.
+    /// </summary>
+    private static bool IsCountedFailure(ApiErrorCode? code) =>
+        code is ApiErrorCode.InvalidCredentials or ApiErrorCode.UserNotFound;
 
     /// <summary>True when the account has reached the threshold inside the current window.</summary>
     private bool IsLockedOut(string username)
@@ -194,6 +221,16 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
     {
         var window = _options.PortalLockoutWindow;
 
+        // Hard upper bound on memory: at the cap, a username without an entry is not stored.
+        // Existing entries (including every active lockout) keep counting.
+        if (!_counters.ContainsKey(key) && _counters.Count >= HardCap)
+        {
+            _logger.LogWarning(
+                "Lockout store is at its hard cap ({Cap}); a failure for a new username was not counted",
+                HardCap);
+            return 0;
+        }
+
         var (newCount, _) = _counters.AddOrUpdate(
             key,
             addValueFactory:    _ => (1, now + window),
@@ -220,7 +257,8 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
         return CacheKeyPrefix + normalised;
     }
 
-    private void EvictExpiredEntries()
+    /// <summary>One eviction sweep, run by the timer every 5 minutes; internal for tests.</summary>
+    internal void SweepEntries()
     {
         var now = _time.GetUtcNow();
         var evicted = 0;
@@ -234,24 +272,38 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
                 evicted++;
         }
 
-        // Phase 2: Safety cap — evict oldest 25% if dictionary is over-large
-        const int MaxEntries = 10_000;
-        if (_counters.Count > MaxEntries)
+        // Phase 2: over the soft cap, evict live entries BELOW the threshold, oldest first, down
+        // to 75% of the cap. A locked entry (at or above the threshold, inside its window) is
+        // never evicted: evicting it would unlock the account early.
+        var count = _counters.Count;
+        if (count > SoftCap)
         {
-            _logger.LogWarning(
-                "Lockout dictionary has {Count} entries (cap={Cap}) — evicting oldest 25%",
-                _counters.Count, MaxEntries);
-
-            var toEvict = _counters
+            var threshold = _options.PortalLockoutThreshold;
+            var candidates = _counters
+                .Where(kvp => kvp.Value.Count < threshold)
                 .OrderBy(kvp => kvp.Value.Expiry)
-                .Take(_counters.Count / 4)
-                .Select(kvp => kvp.Key)
+                .Take(count - SoftCap * 3 / 4)
                 .ToList();
 
-            foreach (var key in toEvict)
-                _counters.TryRemove(key, out _);
+            // Value-matched removal: an entry that reached the threshold after it was
+            // selected no longer matches and is kept.
+            foreach (var kvp in candidates)
+            {
+                if (_counters.TryRemove(kvp))
+                    evicted++;
+            }
 
-            evicted += toEvict.Count;
+            var remaining = _counters.Count;
+            _logger.LogWarning(
+                "Lockout store had {Count} entries (soft cap {Cap}); evicted {Evicted} entries below the threshold, {Remaining} remain",
+                count, SoftCap, evicted, remaining);
+
+            if (remaining > SoftCap)
+            {
+                _logger.LogWarning(
+                    "Lockout store still holds {Remaining} entries after eviction (soft cap {Cap}): locked entries are kept until their window ends",
+                    remaining, SoftCap);
+            }
         }
 
         if (evicted > 0)

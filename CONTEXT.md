@@ -35,7 +35,7 @@ The credentialed write path: authenticate the user and change their own password
 _Avoid_: PasswordChangeProvider (that is one adapter, not the seam)
 
 **Password Status Reader**:
-The credentialed read path serving a Status Check: authenticate and return resolved expiry plus the effective AD password policy. Never mutates the directory. Wrapped by the lockout decorator: a wrong current password counts toward the same portal lockout as a Password Change, and a successful read does not reset it (ADR-0002).
+The credentialed read path serving a Status Check: authenticate and return resolved expiry plus the effective AD password policy. Never mutates the directory. Wrapped by the lockout decorator: a wrong current password or an unknown username counts toward the same portal lockout as a Password Change, and a successful read does not reset it (ADR-0002, ADR-0003).
 _Avoid_: status provider, policy provider
 
 **Directory User Reader**:
