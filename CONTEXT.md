@@ -47,7 +47,7 @@ Offline password-validation rules applied *before* the AD round-trip: banned-wor
 _Avoid_: Local password database, local DB (the implementation stores no credentials despite the historical phase name "local-password-db")
 
 **Change Eligibility**:
-The provider-neutral rules a new password must pass *before* the directory write, the same for every [[Provider Mode]]: at least the AD minimum length (from the cached effective policy; skipped when the policy is unreadable, because AD enforces it on the write anyway) and not in the online HaveIBeenPwned corpus. `FailOpenOnPwnedCheckUnavailable` decides only the case where the HIBP API is unreachable; a confirmed breach is always rejected. A decorator on the [[Password Changer]] seam, inside [[Local Policy]] and outside the lockout decorator. Directory adapters do not repeat these checks. The debug provider is not a Provider Mode and skips it.
+The provider-neutral rules a new password must pass *before* the directory write, the same for every [[Provider Mode]]: at least the AD minimum length (from the cached effective policy; skipped when the policy is unreadable, because AD enforces it on the write anyway) and not in the online HaveIBeenPwned corpus. `FailOpenOnPwnedCheckUnavailable` decides only the case where the HIBP API is unreachable; a confirmed breach is always rejected. A decorator on the [[Password Changer]] seam, inside both [[Local Policy]] and the lockout decorator: a locked-out account gets the lockout response first, and an eligibility rejection never counts toward the lockout. Directory adapters do not repeat these checks. The debug provider is not a Provider Mode and skips it.
 _Avoid_: password validation, HIBP check (names one rule, not the step)
 
 **Change Flow**:

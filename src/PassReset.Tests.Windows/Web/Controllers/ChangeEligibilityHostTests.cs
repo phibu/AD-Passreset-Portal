@@ -77,15 +77,6 @@ public sealed class ChangeEligibilityHostTests
         return (ApiErrorCode)doc.RootElement.GetProperty("errors")[0].GetProperty("errorCode").GetInt32();
     }
 
-    /// <summary>Returns <paramref name="body"/> for every range call, or 503 when it is null.</summary>
-    private sealed class FixedHibpHandler(string? body) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
-            Task.FromResult(body is null
-                ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
-                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
-    }
-
     private sealed class HostFactory(string? hibpBody, bool failOpen) : WebApplicationFactory<Program>
     {
         // The policy read fails to bind, so the policy is unknown and only the HIBP check decides.
@@ -102,7 +93,9 @@ public sealed class ChangeEligibilityHostTests
             {
                 services.AddSingleton<Func<ILdapSession>>(_ => () => Session);
                 services.AddHttpClient("pwned")
-                    .ConfigurePrimaryHttpMessageHandler(() => new FixedHibpHandler(hibpBody));
+                    .ConfigurePrimaryHttpMessageHandler(() => hibpBody is null
+                        ? new FakeHttpMessageHandler(HttpStatusCode.ServiceUnavailable, string.Empty)
+                        : new FakeHttpMessageHandler(HttpStatusCode.OK, hibpBody));
             });
         }
 

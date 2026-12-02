@@ -2,9 +2,11 @@ using System.Net;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Options;
 using PassReset.Common;
+using PassReset.Common.ChangeEligibility;
 using PassReset.Common.ChangeFlow;
 using PassReset.Common.StatusFlow;
 using PassReset.PasswordProvider.Ldap;
@@ -126,8 +128,8 @@ try
         .Get<KestrelHttpsCertOptions>() ?? new KestrelHttpsCertOptions();
 
     // ─── PwnedPasswordChecker — HttpClient injected via IHttpClientFactory ─────
-    // Registered against both the concrete type and the IPwnedPasswordChecker interface
-    // (used by the Change Eligibility decorator and the pwned-check controller endpoint — FEAT-004).
+    // Consumers resolve IPwnedPasswordChecker (the Change Eligibility decorator and the
+    // pwned-check controller endpoint — FEAT-004). The concrete registration stays for host tests.
     // Issue #113: pass disabled=true unless the remote check is effectively on
     // (PwnedCheckEnabled and no authoritative offline corpus) so no HIBP call is ever made.
     builder.Services.AddHttpClient("pwned", c =>
@@ -363,32 +365,41 @@ try
     // ─── Shared provider wiring (registered ONCE, independent of the branch above) ──
     // Lockout decorator wraps whichever concrete adapter the branch selected — BOTH credentialed
     // seams (change + status) share its one per-account counter (ADR-0002).
-    builder.Services.AddSingleton<LockoutPasswordChangeProvider>(sp =>
-        new LockoutPasswordChangeProvider(
-            (IPasswordChanger)sp.GetRequiredService(adapterType),
-            (IPasswordStatusReader)sp.GetRequiredService(adapterType),
-            sp.GetRequiredService<IOptions<PasswordChangeOptions>>(),
-            sp.GetRequiredService<ILogger<LockoutPasswordChangeProvider>>()));
-
-    // Change seam: LocalPolicy( ChangeEligibility( Lockout( adapter ) ) ).
-    // Change Eligibility (HIBP + AD minimum length) is provider-neutral, so every Provider Mode
-    // rejects the same passwords before the directory write. The debug provider is not a
+    //
+    // On the Change seam, Change Eligibility (HIBP + AD minimum length) sits INSIDE the lockout
+    // gate: a locked-out account gets PortalLockout before any eligibility check, as the Windows
+    // adapter did when it ran these checks itself. Eligibility rejections are not InvalidCredentials,
+    // so they never count toward the lockout. Its policy cache reads the adapter directly (not
+    // IPasswordStatusReader, which resolves to this decorator) to avoid a DI cycle; it shares the
+    // IMemoryCache entry with the PasswordPolicyCache singleton. The debug provider is not a
     // Provider Mode and keeps its magic-username behaviour, so it skips Change Eligibility.
+    builder.Services.AddSingleton<LockoutPasswordChangeProvider>(sp =>
+    {
+        var adapterChanger = (IPasswordChanger)sp.GetRequiredService(adapterType);
+        var adapterReader  = (IPasswordStatusReader)sp.GetRequiredService(adapterType);
+        var changer = webSettings.UseDebugProvider
+            ? adapterChanger
+            : new ChangeEligibilityPasswordChangeProvider(
+                adapterChanger,
+                sp.GetRequiredService<IPwnedPasswordChecker>(),
+                new PasswordPolicyCache(sp.GetRequiredService<IMemoryCache>(), adapterReader),
+                sp.GetRequiredService<IOptions<PasswordChangeOptions>>(),
+                sp.GetRequiredService<ILogger<ChangeEligibilityPasswordChangeProvider>>());
+        return new LockoutPasswordChangeProvider(
+            changer,
+            adapterReader,
+            sp.GetRequiredService<IOptions<PasswordChangeOptions>>(),
+            sp.GetRequiredService<ILogger<LockoutPasswordChangeProvider>>());
+    });
+
+    // Change seam: LocalPolicy( Lockout( ChangeEligibility( adapter ) ) ).
     builder.Services.AddSingleton<IPasswordChanger>(sp =>
     {
         var lockout = sp.GetRequiredService<LockoutPasswordChangeProvider>();
-        IPasswordChanger eligibility = webSettings.UseDebugProvider
-            ? lockout
-            : new PassReset.Common.ChangeEligibility.ChangeEligibilityPasswordChangeProvider(
-                lockout,
-                sp.GetRequiredService<IPwnedPasswordChecker>(),
-                sp.GetRequiredService<PasswordPolicyCache>(),
-                sp.GetRequiredService<IOptions<PasswordChangeOptions>>(),
-                sp.GetRequiredService<ILogger<PassReset.Common.ChangeEligibility.ChangeEligibilityPasswordChangeProvider>>());
         var banned  = sp.GetRequiredService<PassReset.Common.LocalPolicy.BannedWordsChecker>();
         var pwned   = sp.GetRequiredService<PassReset.Common.LocalPolicy.LocalPwnedPasswordsChecker>();
         var log     = sp.GetRequiredService<ILogger<PassReset.Common.LocalPolicy.LocalPolicyPasswordChangeProvider>>();
-        return new PassReset.Common.LocalPolicy.LocalPolicyPasswordChangeProvider(eligibility, banned, pwned, log);
+        return new PassReset.Common.LocalPolicy.LocalPolicyPasswordChangeProvider(lockout, banned, pwned, log);
     });
 
     // Status seam: Lockout( adapter ) — wrong current passwords count toward the portal lockout.

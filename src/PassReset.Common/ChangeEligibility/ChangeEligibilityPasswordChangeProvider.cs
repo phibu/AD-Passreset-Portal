@@ -17,6 +17,12 @@ public sealed class ChangeEligibilityPasswordChangeProvider : IPasswordChanger
     private readonly IOptions<PasswordChangeOptions> _options;
     private readonly ILogger<ChangeEligibilityPasswordChangeProvider> _log;
 
+    /// <summary>Wraps a Password Changer with the Change Eligibility rules.</summary>
+    /// <param name="inner">The Password Changer to call when the new password is eligible.</param>
+    /// <param name="pwned">The online HaveIBeenPwned checker (a disabled checker reports "not pwned").</param>
+    /// <param name="policy">Source of the effective AD policy that supplies the minimum length.</param>
+    /// <param name="options">Supplies <see cref="PasswordChangeOptions.FailOpenOnPwnedCheckUnavailable"/>.</param>
+    /// <param name="log">Logger. Rejections log the username, never the password.</param>
     public ChangeEligibilityPasswordChangeProvider(
         IPasswordChanger inner,
         IPwnedPasswordChecker pwned,
@@ -31,6 +37,13 @@ public sealed class ChangeEligibilityPasswordChangeProvider : IPasswordChanger
         _log = log;
     }
 
+    /// <summary>
+    /// Rejects a new password shorter than the AD minimum length (<see cref="ApiErrorCode.ComplexPassword"/>)
+    /// or found in HaveIBeenPwned (<see cref="ApiErrorCode.PwnedPassword"/>). When the HIBP API is
+    /// unreachable, blocks with <see cref="ApiErrorCode.PwnedPasswordCheckFailed"/> unless fail-open is
+    /// configured. When the policy is unreadable, the length check is skipped and AD enforces it on the write.
+    /// Otherwise returns the inner Password Changer's result.
+    /// </summary>
     public async Task<ApiErrorItem?> PerformPasswordChangeAsync(
         string username, string currentPassword, string newPassword)
     {

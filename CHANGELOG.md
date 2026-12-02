@@ -11,7 +11,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - **Web host builds and tests on Linux.** The portal lockout decorator, AD password-policy cache, HaveIBeenPwned checker and `PasswordChangeOptions` validator moved from the Windows-only `PassReset.PasswordProvider` into the cross-platform `PassReset.Common` (namespace `PassReset.Common`). `PassReset.PasswordProvider` now holds only the Windows directory adapter and its Windows-specific helpers. No behaviour change on Windows. *(common, provider, web)*
-- **One shared password-eligibility step for every Provider Mode.** The pwned-password check, the AD minimum-length check and `FailOpenOnPwnedCheckUnavailable` now run in one provider-neutral module (`PassReset.Common.ChangeEligibility`) on the Change path, before the directory write. The Windows directory adapter no longer contains its own copies. The minimum length comes from the cached AD policy (refreshed hourly). *(common, provider, web)*
+- **Password-eligibility checks moved into a shared module.** The pwned-password check and the AD minimum-length check now live in `PassReset.Common.ChangeEligibility` instead of the directory adapter. The minimum length comes from the cached AD policy (refreshed hourly). *(common, provider, web)*
 - **Startup log names the directory adapter.** The `PassReset starting` line now includes `DirectoryAdapter: …` (for example `LdapPasswordChangeProvider`). *(web)*
 
 ### Added
