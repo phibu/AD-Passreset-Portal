@@ -17,6 +17,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 - **Linux CI job** (`build-linux`, `ubuntu-latest`): builds `src/PassReset.CrossPlatform.slnf`, runs the cross-platform tests, and smoke-starts the host with `ProviderMode=Auto` to prove it wires the LDAP adapter. *(ci)*
 
+### Fixed
+
+- **Clear messages for production-redacted and Local Policy errors.** A Password Change that Error Redaction collapses to `Generic` now shows *check your username, current password and the password policy* instead of "An unexpected error occurred"; the wording still reveals nothing about whether the username exists. `BannedWord` and `LocallyKnownPwned` get their own messages; `LocallyKnownPwned` uses `Alerts.ErrorPwnedPassword` when set. *(web)*
+- **Username helper text is respected.** A configured `UsernameHelpblock` / `UsernameDefaultDomainHelperBlock` now wins over the hint generated from `AllowedUsernameAttributes`; the generated hint is the fallback when the field is empty. The shipped templates leave both fields empty, so the generated hint is the default. Existing installs that still carry the old template text ("Your organisation email address" / "Your organisation username") will now see that text instead of the generated hint: clear the fields to get the hint back. *(web, deploy)*
+
 ### Security
 
 - **Cleared the high/critical advisories that failed the STAB-020 audit gate.** Frontend: refreshed `package-lock.json` (`npm audit fix`) and bumped `vitest` / `@vitest/coverage-v8` to `^4.1.12`; `npm audit` now reports 0 vulnerabilities (was 1 critical, 9 high, 11 moderate, including `cross-spawn`, `vite`, `undici`, `postcss`). Backend: bumped `MailKit` 4.17.0 → 4.18.2, which pulls `System.Security.Cryptography.Pkcs` 10.0.13 instead of the vulnerable 10.0.0 (GHSA-846f-f764-76mx, GHSA-2fmv-rv2c-59x7). *(deps)*

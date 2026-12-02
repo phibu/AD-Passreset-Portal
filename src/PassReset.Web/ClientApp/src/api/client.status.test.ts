@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mockFetchOnce } from '../test-utils/fetchMock';
 import { checkStatus } from './client';
+import { ApiErrorCode } from '../types/settings';
 import type { StatusResponse } from '../types/settings';
 
 const successBody: StatusResponse = {
@@ -53,13 +54,14 @@ describe('checkStatus', () => {
     expect(fail.errors[0].errorCode).toBe(15);
   });
 
-  it('returns ApiResult with errorCode 0 on non-JSON response', async () => {
+  it('returns an ApiResult error that is not Generic on non-JSON response', async () => {
     mockFetchOnce('<html>error</html>', { status: 500, contentType: 'text/html' });
     const result = await checkStatus({ username: 'alice', currentPassword: 'pw', recaptcha: '' });
 
     expect('errors' in result).toBe(true);
     const fail = result as { errors: { errorCode: number }[] };
-    expect(fail.errors[0].errorCode).toBe(0);
+    expect(fail.errors).toHaveLength(1);
+    expect(fail.errors[0].errorCode).not.toBe(ApiErrorCode.Generic);
   });
 
   it('sends POST to /api/password/status with JSON body', async () => {

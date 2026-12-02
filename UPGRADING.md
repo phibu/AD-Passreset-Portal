@@ -31,6 +31,15 @@ Secret handling: [`docs/Secret-Management.md`](docs/Secret-Management.md).
 
 ## Version-specific notes
 
+### Unreleased — username helper text
+
+Configured `ClientSettings:ChangePasswordForm:UsernameHelpblock` and
+`UsernameDefaultDomainHelperBlock` now take precedence over the hint generated from
+`AllowedUsernameAttributes`. The installer's Merge keeps existing values, so an install that
+still carries the old template text ("Your organisation email address" / "Your organisation
+username") will show that text after upgrading. To get the generated hint instead, set both
+fields to `""` in `appsettings.Production.json`.
+
 ### v2.1.0 — Status Check + status-first landing screen
 
 **No breaking changes.** The password-change flow and its API are byte-for-byte unchanged, and
