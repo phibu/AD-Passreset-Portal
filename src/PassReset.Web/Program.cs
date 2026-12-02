@@ -126,9 +126,8 @@ try
         .Get<KestrelHttpsCertOptions>() ?? new KestrelHttpsCertOptions();
 
     // ─── PwnedPasswordChecker — HttpClient injected via IHttpClientFactory ─────
-    // Registered against both the concrete type (for PasswordChangeProvider's existing
-    // constructor dependency) and the IPwnedPasswordChecker interface (for the new
-    // pwned-check controller endpoint — FEAT-004).
+    // Registered against both the concrete type and the IPwnedPasswordChecker interface
+    // (used by the Change Eligibility decorator and the pwned-check controller endpoint — FEAT-004).
     // Issue #113: pass disabled=true unless the remote check is effectively on
     // (PwnedCheckEnabled and no authoritative offline corpus) so no HIBP call is ever made.
     builder.Services.AddHttpClient("pwned", c =>
@@ -371,14 +370,25 @@ try
             sp.GetRequiredService<IOptions<PasswordChangeOptions>>(),
             sp.GetRequiredService<ILogger<LockoutPasswordChangeProvider>>()));
 
-    // Change seam: LocalPolicy( Lockout( adapter ) ).
+    // Change seam: LocalPolicy( ChangeEligibility( Lockout( adapter ) ) ).
+    // Change Eligibility (HIBP + AD minimum length) is provider-neutral, so every Provider Mode
+    // rejects the same passwords before the directory write. The debug provider is not a
+    // Provider Mode and keeps its magic-username behaviour, so it skips Change Eligibility.
     builder.Services.AddSingleton<IPasswordChanger>(sp =>
     {
         var lockout = sp.GetRequiredService<LockoutPasswordChangeProvider>();
+        IPasswordChanger eligibility = webSettings.UseDebugProvider
+            ? lockout
+            : new PassReset.Common.ChangeEligibility.ChangeEligibilityPasswordChangeProvider(
+                lockout,
+                sp.GetRequiredService<IPwnedPasswordChecker>(),
+                sp.GetRequiredService<PasswordPolicyCache>(),
+                sp.GetRequiredService<IOptions<PasswordChangeOptions>>(),
+                sp.GetRequiredService<ILogger<PassReset.Common.ChangeEligibility.ChangeEligibilityPasswordChangeProvider>>());
         var banned  = sp.GetRequiredService<PassReset.Common.LocalPolicy.BannedWordsChecker>();
         var pwned   = sp.GetRequiredService<PassReset.Common.LocalPolicy.LocalPwnedPasswordsChecker>();
         var log     = sp.GetRequiredService<ILogger<PassReset.Common.LocalPolicy.LocalPolicyPasswordChangeProvider>>();
-        return new PassReset.Common.LocalPolicy.LocalPolicyPasswordChangeProvider(lockout, banned, pwned, log);
+        return new PassReset.Common.LocalPolicy.LocalPolicyPasswordChangeProvider(eligibility, banned, pwned, log);
     });
 
     // Status seam: Lockout( adapter ) — wrong current passwords count toward the portal lockout.

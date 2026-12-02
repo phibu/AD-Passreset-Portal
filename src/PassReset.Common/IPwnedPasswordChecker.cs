@@ -8,7 +8,7 @@ namespace PassReset.Common;
 ///     so the <b>caller</b> (typically the browser) can perform the suffix match locally. The server never
 ///     learns which suffix matched.</description></item>
 ///   <item><description><see cref="IsPwnedPasswordAsync"/> — submit-time full-password check used by
-///     the Windows directory adapter (<c>PasswordChangeProvider</c>). Performs the suffix match server-side.</description></item>
+///     the provider-neutral Change Eligibility decorator (<c>ChangeEligibilityPasswordChangeProvider</c>). Performs the suffix match server-side.</description></item>
 /// </list>
 /// </summary>
 public interface IPwnedPasswordChecker

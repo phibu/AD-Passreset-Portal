@@ -28,10 +28,10 @@ The selector (`Auto` | `Windows` | `Ldap`) that decides which directory adapter 
 
 ## Provider Seams
 
-The portal's interaction with Active Directory is exposed as three distinct responsibilities, each its own seam. A single directory adapter (chosen by [[Provider Mode]]) satisfies all three. Both credentialed seams (Change and Status) go through the lockout decorator, which keeps one per-account counter for both (ADR-0002); only the Change seam also gets Local Policy.
+The portal's interaction with Active Directory is exposed as three distinct responsibilities, each its own seam. A single directory adapter (chosen by [[Provider Mode]]) satisfies all three. Both credentialed seams (Change and Status) go through the lockout decorator, which keeps one per-account counter for both (ADR-0002); only the Change seam also gets Local Policy and Change Eligibility.
 
 **Password Changer**:
-The credentialed write path: authenticate the user and change their own password. Wrapped by the lockout and Local Policy decorators.
+The credentialed write path: authenticate the user and change their own password. Wrapped by the lockout, Change Eligibility and Local Policy decorators.
 _Avoid_: PasswordChangeProvider (that is one adapter, not the seam)
 
 **Password Status Reader**:
@@ -45,6 +45,10 @@ _Avoid_: user lookup, directory query
 **Local Policy**:
 Offline password-validation rules applied *before* the AD round-trip: banned-word substring matching and an offline Pwned (HaveIBeenPwned) SHA-1 lookup against operator-supplied files. A validation layer, not a credential store.
 _Avoid_: Local password database, local DB (the implementation stores no credentials despite the historical phase name "local-password-db")
+
+**Change Eligibility**:
+The provider-neutral rules a new password must pass *before* the directory write, the same for every [[Provider Mode]]: at least the AD minimum length (from the cached effective policy; skipped when the policy is unreadable, because AD enforces it on the write anyway) and not in the online HaveIBeenPwned corpus. `FailOpenOnPwnedCheckUnavailable` decides only the case where the HIBP API is unreachable; a confirmed breach is always rejected. A decorator on the [[Password Changer]] seam, inside [[Local Policy]] and outside the lockout decorator. Directory adapters do not repeat these checks. The debug provider is not a Provider Mode and skips it.
+_Avoid_: password validation, HIBP check (names one rule, not the step)
 
 **Change Flow**:
 The full server-side sequence a Password Change request runs through *above* the [[Password Changer]] seam: minimum-distance check, reCAPTCHA gate, the credentialed change itself, [[Error Redaction]], and the SIEM audit emitted at each decision point. It also names the notification *intent* (a successful change should be emailed) without performing the send. A deep module owning this sequence, distinct from the controller that adapts it to HTTP and from the [[Password Changer]] that performs the directory write. A Status Check shares the same preamble but is a *read*, not a Change — it is a separate flow ([[Status Check Flow]]), not a mode of this one. The attempt-started SIEM event marks the *start of the flow*, which begins only after the controller's framework-bound field validation passes; a request that fails that validation is audited as a validation failure, never as a started attempt.

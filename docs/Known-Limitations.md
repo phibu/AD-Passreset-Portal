@@ -26,7 +26,7 @@ This document lists known constraints and design trade-offs in PassReset. These 
 
 ## Password Policy
 
-- **Fine-Grained Password Policies (FGPP/PSO)**: The portal reads `minPwdLength` and `minPwdAge` from the domain-level Default Domain Policy. If the organization uses Fine-Grained Password Policies (Password Settings Objects), the domain-level values may not match the effective policy for a specific user. AD itself enforces the correct policy during `ChangePassword()`, so the portal will still reject non-compliant passwords — but the pre-validation message may reference the wrong minimum length.
+- **Fine-Grained Password Policies (FGPP/PSO)**: The portal reads `minPwdLength` and `minPwdAge` from the domain-level Default Domain Policy. If the organization uses Fine-Grained Password Policies (Password Settings Objects), the domain-level values may not match the effective policy for a specific user. AD itself enforces the correct policy during `ChangePassword()`, so the portal will still reject non-compliant passwords — but the pre-validation message may reference the wrong minimum length. The pre-validation minimum length comes from the cached domain policy (refreshed hourly), so a change to `minPwdLength` can take up to an hour to show in the pre-check; AD enforces the new value on the write at once.
 
 - **Password history enforcement via SetPassword fallback**: When `AllowSetPasswordFallback: true` is enabled (non-default), the administrative `SetPassword` API may bypass AD password history enforcement, allowing users to reuse previous passwords. This fallback is disabled by default.
 

@@ -17,19 +17,16 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
 {
     private readonly PasswordChangeOptions _options;
     private readonly ILogger<PasswordChangeProvider> _logger;
-    private readonly PwnedPasswordChecker _pwnedChecker;
     private readonly IPrincipalContextFactory _contextFactory;
     private IdentityType _idType = IdentityType.UserPrincipalName;
 
     public PasswordChangeProvider(
         ILogger<PasswordChangeProvider> logger,
         IOptions<PasswordChangeOptions> options,
-        PwnedPasswordChecker pwnedChecker,
         IPrincipalContextFactory contextFactory)
     {
         _logger  = logger;
         _options = options.Value;
-        _pwnedChecker = pwnedChecker;
         _contextFactory = contextFactory;
         SetIdType();
     }
@@ -76,33 +73,8 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
                 ["LastPasswordSetUtc"] = userPrincipal.LastPasswordSet?.ToUniversalTime().ToString("o") ?? "null",
             });
 
-            // Enforce AD minimum password length before touching AD
-            var minPwdLength = AcquireDomainPasswordLength();
-            if (newPassword.Length < minPwdLength)
-            {
-                _logger.LogError("New password is shorter than the AD minimum password length ({Min})", minPwdLength);
-                return new ApiErrorItem(ApiErrorCode.ComplexPassword);
-            }
-
-            // Reject passwords found in public breach databases (async — does not block a thread pool thread)
-            var pwnedResult = await _pwnedChecker.IsPwnedPasswordAsync(newPassword).ConfigureAwait(false);
-            if (pwnedResult == true)
-            {
-                _logger.LogError("New password for {Username} is publicly known (HaveIBeenPwned)", username);
-                return new ApiErrorItem(ApiErrorCode.PwnedPassword);
-            }
-            if (pwnedResult == null)
-            {
-                if (_options.FailOpenOnPwnedCheckUnavailable)
-                {
-                    _logger.LogWarning("HaveIBeenPwned API was unreachable for user {Username} — breach check skipped (fail-open)", username);
-                }
-                else
-                {
-                    _logger.LogWarning("HaveIBeenPwned API was unreachable for user {Username} — password change blocked", username);
-                    return new ApiErrorItem(ApiErrorCode.PwnedPasswordCheckFailed);
-                }
-            }
+            // The AD minimum length and the HIBP breach check run in the provider-neutral
+            // Change Eligibility decorator (PassReset.Common.ChangeEligibility) above this adapter.
 
             _logger.LogInformation("PerformPasswordChange for user {Username}", username);
 
@@ -747,12 +719,6 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
             _options.LdapUsername,
             _options.LdapPassword,
             authType);
-    }
-
-    private int AcquireDomainPasswordLength()
-    {
-        using var entry = AcquireDomainEntry();
-        return entry.Properties["minPwdLength"].Value is int len ? len : 0;
     }
 
     private TimeSpan AcquireDomainMinPasswordAge()
