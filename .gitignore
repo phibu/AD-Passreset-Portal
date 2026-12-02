@@ -72,3 +72,6 @@ desktop.ini
 # ── Docker deployment (deploy/docker) — operator copies, never commit ───────
 deploy/docker/passreset.env
 deploy/docker/secrets/
+
+# TypeScript incremental build info
+*.tsbuildinfo

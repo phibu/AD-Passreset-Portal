@@ -4,6 +4,7 @@ import { StatusView } from './StatusView';
 import * as client from '../api/client';
 import type { ClientSettings } from '../types/settings';
 import { ApiErrorCode } from '../types/settings';
+import { lockoutWarning } from '../utils/mapApiErrors';
 
 const settings = { recaptcha: { enabled: false } } as unknown as ClientSettings;
 
@@ -127,6 +128,26 @@ describe('StatusView', () => {
 
       expect(await screen.findByText('Configured: you are locked out for a while.')).toBeInTheDocument();
       expect(screen.queryByText(/invalid username or password/i)).not.toBeInTheDocument();
+    });
+
+    it('shows ApproachingLockout as a warning', async () => {
+      await submitWithError(ApiErrorCode.ApproachingLockout);
+      expect((await screen.findByRole('alert')).className).toMatch(/Warning/);
+    });
+
+    it('shows PortalLockout as an error', async () => {
+      await submitWithError(ApiErrorCode.PortalLockout);
+      expect((await screen.findByRole('alert')).className).toMatch(/Error/);
+    });
+
+    it('uses the same default warning as the Change form banner when no text is configured', async () => {
+      vi.spyOn(client, 'checkStatus').mockResolvedValue({ errors: [{ errorCode: ApiErrorCode.ApproachingLockout }] });
+      render(<StatusView settings={settings} onChangePassword={() => {}} />);
+      fireEvent.change(screen.getByLabelText(/username/i), { target: { value: 'alice' } });
+      fireEvent.change(screen.getByLabelText(/current password/i), { target: { value: 'x' } });
+      fireEvent.click(screen.getByRole('button', { name: /check status/i }));
+
+      expect(await screen.findByText(lockoutWarning(undefined))).toBeInTheDocument();
     });
 
     it('keeps the single generic message for a non-lockout code such as UserNotFound', async () => {

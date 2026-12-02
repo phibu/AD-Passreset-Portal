@@ -5,7 +5,8 @@ import { ApiErrorCode } from '../types/settings';
  * Resolve a single AD/server error code to its user-facing message, preferring the
  * operator-configured `alerts` string and falling back to a built-in default.
  *
- * Moved verbatim from PasswordForm; it is the private per-code helper of {@link mapApiErrors}.
+ * Moved verbatim from PasswordForm. Used by {@link mapApiErrors} and, for the portal-lockout
+ * message, by the Status view.
  */
 export function errorMessage(code: number, alerts: ClientSettings['alerts']): string {
   const a = alerts ?? {};
@@ -38,6 +39,15 @@ export function errorMessage(code: number, alerts: ClientSettings['alerts']): st
     case ApiErrorCode.BannedWord:               return 'The new password contains a word that is not allowed. Please choose another.';
     default:                                    return 'An unexpected error occurred. Please contact IT Support.';
   }
+}
+
+/**
+ * The approaching-lockout warning banner text, shared by the Change form and the Status view.
+ * Prefers the operator-configured `alerts.errorApproachingLockout`.
+ */
+export function lockoutWarning(alerts: ClientSettings['alerts']): string {
+  return alerts?.errorApproachingLockout
+    ?? 'Warning: one more failed attempt will temporarily lock your access to this portal.';
 }
 
 /**

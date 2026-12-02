@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import Alert from '@mui/material/Alert';
+import Alert, { type AlertColor } from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import CircularProgress from '@mui/material/CircularProgress';
@@ -14,7 +14,7 @@ import { checkStatus } from '../api/client';
 import { useRecaptcha } from '../hooks/useRecaptcha';
 import type { ApiResult, ClientSettings, StatusResponse } from '../types/settings';
 import { ApiErrorCode } from '../types/settings';
-import { errorMessage } from '../utils/mapApiErrors';
+import { errorMessage, lockoutWarning } from '../utils/mapApiErrors';
 import AdPasswordPolicyPanel from './AdPasswordPolicyPanel';
 
 interface Props {
@@ -25,18 +25,17 @@ interface Props {
 // Enumeration-safe: a single fixed string for every failure except the portal-lockout codes.
 // Mirrors the server's STAB-013 redaction — never reveal whether the account exists or the
 // password was wrong.
-const GENERIC_ERROR = 'Invalid username or password.';
-
 interface StatusError {
   message: string;
-  severity: 'error' | 'warning';
+  severity: AlertColor;
 }
 
-const GENERIC: StatusError = { message: GENERIC_ERROR, severity: 'error' };
+const GENERIC_STATUS_ERROR: StatusError = { message: 'Invalid username or password.', severity: 'error' };
 
 /**
  * Maps a failed Status Check to what the user sees. Only the two portal-lockout codes get their
- * own (configurable) text, shared with the Change form via {@link errorMessage}: the server gives
+ * own (configurable) text, shared with the Change form: the approaching-lockout banner text
+ * ({@link lockoutWarning}) and the portal-lockout message ({@link errorMessage}). The server gives
  * an unknown username the same lockout sequence as a real account (ADR-0003), so these codes do
  * not reveal whether an account exists. Every other code collapses to the generic message.
  */
@@ -45,8 +44,8 @@ function statusError(result: ApiResult, alerts: ClientSettings['alerts']): Statu
   if (codes.includes(ApiErrorCode.PortalLockout))
     return { message: errorMessage(ApiErrorCode.PortalLockout, alerts), severity: 'error' };
   if (codes.includes(ApiErrorCode.ApproachingLockout))
-    return { message: errorMessage(ApiErrorCode.ApproachingLockout, alerts), severity: 'warning' };
-  return GENERIC;
+    return { message: lockoutWarning(alerts), severity: 'warning' };
+  return GENERIC_STATUS_ERROR;
 }
 
 const DOMAIN_DEFAULT_CAVEAT =
@@ -101,10 +100,10 @@ export function StatusView({ settings, onChangePassword }: Props) {
       } else if ('errors' in result) {
         setError(statusError(result, settings.alerts));
       } else {
-        setError(GENERIC);
+        setError(GENERIC_STATUS_ERROR);
       }
     } catch {
-      setError(GENERIC);
+      setError(GENERIC_STATUS_ERROR);
     } finally {
       setSubmitting(false);
     }

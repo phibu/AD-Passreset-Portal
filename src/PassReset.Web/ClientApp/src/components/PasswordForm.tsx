@@ -18,7 +18,7 @@ import type { ClientSettings, FormErrors } from '../types/settings';
 import { ApiErrorCode } from '../types/settings';
 import { generatePassword } from '../utils/passwordGenerator';
 import { validatePasswordForm } from '../utils/validatePasswordForm';
-import { mapApiErrors } from '../utils/mapApiErrors';
+import { lockoutWarning, mapApiErrors } from '../utils/mapApiErrors';
 import AdPasswordPolicyPanel from './AdPasswordPolicyPanel';
 import ClipboardCountdown from './ClipboardCountdown';
 import HibpIndicator from './HibpIndicator';
@@ -301,8 +301,7 @@ export function PasswordForm({ settings, onSuccess, initialUsername = '' }: Prop
         {/* Approaching-lockout warning — shown when the next failure will trigger portal lockout */}
         {approachingLockout && (
           <Alert severity="warning" sx={{ mb: 2 }}>
-            {settings.alerts?.errorApproachingLockout
-              ?? 'Warning: one more failed attempt will temporarily lock your access to this portal.'}
+            {lockoutWarning(settings.alerts)}
           </Alert>
         )}
 

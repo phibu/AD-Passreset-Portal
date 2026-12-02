@@ -13,7 +13,7 @@ A user who has *forgotten* their password regains access via identity-proofing (
 _Avoid_: Recovery, forgot-password (use "Reset")
 
 **Status Check**:
-An authenticated, read-only interaction: the user binds with their current password and sees their password **expiry status** and the **live AD password policy**, without changing anything. New in v2.1. Scoped to expiry + policy (not full account state such as lockout or group membership). Served by a dedicated `/api/status` endpoint that reuses the change flow's authenticated bind, its enumeration-safe failure handling (generic response; precise codes kept only in SIEM), and its rate-limit + reCAPTCHA protections. Expiry is the per-user *resolved* value (`msDS-UserPasswordExpiryTimeComputed`), degrading to the domain default — with a stated caveat — when that attribute is unreadable.
+An authenticated, read-only interaction: the user binds with their current password and sees their password **expiry status** and the **live AD password policy**, without changing anything. New in v2.1. Scoped to expiry + policy (not full account state such as lockout or group membership). Served by a dedicated `/api/status` endpoint that reuses the change flow's authenticated bind, its enumeration-safe failure handling (generic response, except the approaching-lockout warning and the portal-lockout message, which an unknown username also gets; precise codes kept only in SIEM), and its rate-limit + reCAPTCHA protections. Expiry is the per-user *resolved* value (`msDS-UserPasswordExpiryTimeComputed`), degrading to the domain default — with a stated caveat — when that attribute is unreadable.
 _Avoid_: Account status, password status, lookup
 
 **Status view**:
