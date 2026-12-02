@@ -4,7 +4,7 @@ This document lists known constraints and design trade-offs in PassReset. These 
 
 ## Platform
 
-- **Windows-only**: The application uses `System.DirectoryServices.AccountManagement` and targets `net10.0-windows`. It will not build or run on Linux or macOS. CI runs on `windows-latest`.
+- **Windows provider is Windows-only**: The Windows directory adapter (`PassReset.PasswordProvider`) uses `System.DirectoryServices.AccountManagement` and targets `net10.0-windows`. On Linux and macOS the web host builds for plain `net10.0` without it, and only the LDAP provider is available (`ProviderMode` `Ldap`, or `Auto`, which resolves to `Ldap` there). CI builds and tests on `windows-latest` and, for the cross-platform projects (`src/PassReset.CrossPlatform.slnf`), on `ubuntu-latest`.
 
 ## Deployment
 

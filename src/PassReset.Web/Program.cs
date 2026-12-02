@@ -523,8 +523,9 @@ try
     var app = builder.Build();
 
     Log.Information(
-        "PassReset starting. HostingMode: {HostingMode}. Process: {Process}. Endpoint: {Urls}.",
+        "PassReset starting. HostingMode: {HostingMode}. DirectoryAdapter: {DirectoryAdapter}. Process: {Process}. Endpoint: {Urls}.",
         hostingMode,
+        adapterType.Name,
         System.Diagnostics.Process.GetCurrentProcess().ProcessName,
         string.Join(", ", app.Urls.DefaultIfEmpty("(not yet bound)")));
 

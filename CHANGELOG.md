@@ -8,6 +8,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Web host builds and tests on Linux.** The portal lockout decorator, AD password-policy cache, HaveIBeenPwned checker and `PasswordChangeOptions` validator moved from the Windows-only `PassReset.PasswordProvider` into the cross-platform `PassReset.Common` (namespace `PassReset.Common`). `PassReset.PasswordProvider` now holds only the Windows directory adapter and its Windows-specific helpers. No behaviour change on Windows. *(common, provider, web)*
+- **Startup log names the directory adapter.** The `PassReset starting` line now includes `DirectoryAdapter: …` (for example `LdapPasswordChangeProvider`). *(web)*
+
+### Added
+
+- **Linux CI job** (`build-linux`, `ubuntu-latest`): builds `src/PassReset.CrossPlatform.slnf`, runs the cross-platform tests, and smoke-starts the host with `ProviderMode=Auto` to prove it wires the LDAP adapter. *(ci)*
+
 ---
 
 ## [2.1.0] — 2026-06-22

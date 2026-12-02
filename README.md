@@ -128,8 +128,9 @@ Full configuration reference: [`docs/appsettings-Production.md`](docs/appsetting
 
 ```
 src/
-  PassReset.Common/           — shared interfaces and error types
-  PassReset.PasswordProvider/ — Active Directory integration (Windows-only)
+  PassReset.Common/                — shared interfaces, error types and cross-platform services
+  PassReset.PasswordProvider/      — Windows directory adapter (Windows-only)
+  PassReset.PasswordProvider.Ldap/ — LDAP directory adapter (cross-platform)
   PassReset.Web/              — ASP.NET Core app + React frontend
 deploy/
   Publish-PassReset.ps1       — builds and packages a release zip
