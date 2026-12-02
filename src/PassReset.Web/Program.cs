@@ -6,6 +6,7 @@ using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Options;
 using PassReset.Common;
 using PassReset.Common.ChangeFlow;
+using PassReset.Common.StatusFlow;
 using PassReset.PasswordProvider.Ldap;
 using PassReset.Web.Configuration;
 using PassReset.Web.Helpers;
@@ -420,6 +421,15 @@ try
         sp.GetRequiredService<ISiemService>(),
         sp.GetRequiredService<IErrorRedactor>(),
         sp.GetRequiredService<IChangeFlowSettings>()));
+
+    // ─── Status Check Flow (sibling of the Change Flow; same gate, redactor, SIEM) ──
+    builder.Services.AddSingleton<IRecaptchaGateSettings>(sp => sp.GetRequiredService<IChangeFlowSettings>());
+    builder.Services.AddSingleton<IStatusCheckFlow>(sp => new StatusCheckFlow(
+        sp.GetRequiredService<IPasswordStatusReader>(),
+        sp.GetRequiredService<IRecaptchaVerifier>(),
+        sp.GetRequiredService<ISiemService>(),
+        sp.GetRequiredService<IErrorRedactor>(),
+        sp.GetRequiredService<IRecaptchaGateSettings>()));
 
     // ─── AD password-policy cache (FEAT-002) ─────────────────────────────────────
     builder.Services.AddMemoryCache();

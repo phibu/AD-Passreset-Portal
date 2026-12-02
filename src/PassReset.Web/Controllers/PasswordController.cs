@@ -1,10 +1,10 @@
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using PassReset.Common;
 using PassReset.Common.ChangeFlow;
+using PassReset.Common.StatusFlow;
 using PassReset.Web.Models;
 using PassReset.Web.Services;
 
@@ -18,7 +18,6 @@ namespace PassReset.Web.Controllers;
 [Route("api/[controller]")]
 public sealed class PasswordController : ControllerBase
 {
-    private readonly IPasswordStatusReader _statusReader;
     private readonly IDirectoryUserReader _directoryReader;
     private readonly IEmailService _emailService;
     private readonly ISiemService _siemService;
@@ -27,17 +26,15 @@ public sealed class PasswordController : ControllerBase
     private readonly PasswordPolicyCache _policyCache;
     private readonly IPwnedPasswordChecker _pwnedChecker;
     private readonly PasswordChangeOptions _passwordOptions;
-    private readonly IHostEnvironment _hostEnvironment;
     private readonly ILogger<PasswordController> _logger;
-    private readonly IRecaptchaVerifier _recaptchaVerifier;
     private readonly IChangePasswordFlow _changeFlow;
+    private readonly IStatusCheckFlow _statusFlow;
 
     // Pre-compiled 5-char hex regex for pwned-check prefix validation.
     private static readonly Regex Sha1PrefixRegex =
         new("^[a-fA-F0-9]{5}$", RegexOptions.Compiled);
 
     public PasswordController(
-        IPasswordStatusReader statusReader,
         IDirectoryUserReader directoryReader,
         IEmailService emailService,
         ISiemService siemService,
@@ -46,13 +43,11 @@ public sealed class PasswordController : ControllerBase
         PasswordPolicyCache policyCache,
         IPwnedPasswordChecker pwnedChecker,
         IOptions<PasswordChangeOptions> passwordOptions,
-        IHostEnvironment hostEnvironment,
-        IRecaptchaVerifier recaptchaVerifier,
         IChangePasswordFlow changeFlow,
+        IStatusCheckFlow statusFlow,
         ILogger<PasswordController> logger)
     {
-        _statusReader    = statusReader;
-        _directoryReader = directoryReader;
+        _directoryReader    = directoryReader;
         _emailService       = emailService;
         _siemService        = siemService;
         _clientSettings     = clientSettings;
@@ -60,9 +55,8 @@ public sealed class PasswordController : ControllerBase
         _policyCache        = policyCache;
         _pwnedChecker       = pwnedChecker;
         _passwordOptions    = passwordOptions.Value;
-        _hostEnvironment    = hostEnvironment;
-        _recaptchaVerifier  = recaptchaVerifier;
         _changeFlow         = changeFlow;
+        _statusFlow         = statusFlow;
         _logger             = logger;
     }
 
@@ -217,8 +211,8 @@ public sealed class PasswordController : ControllerBase
 
     /// <summary>
     /// Status Check (v2.1): authenticate with the current password and return resolved
-    /// expiry + live policy WITHOUT changing anything. Enumeration-safe: failures route
-    /// through the same STAB-013 redaction as the change flow. Same reCAPTCHA gate.
+    /// expiry + live policy WITHOUT changing anything. A thin adapter: the Status Check Flow
+    /// owns the reCAPTCHA gate, Error Redaction (STAB-013) and the SIEM audit.
     /// POST /api/password/status
     /// </summary>
     [HttpPost("status")]
@@ -231,36 +225,35 @@ public sealed class PasswordController : ControllerBase
     {
         var clientIp = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
+        var traceId = System.Diagnostics.Activity.Current?.TraceId.ToString() ?? "unknown";
+
         if (!ModelState.IsValid)
         {
-            Audit("StatusValidationFailed", model.Username, clientIp, SiemEventType.ValidationFailed);
+            _siemService.LogEvent(new AuditEvent(
+                EventType: SiemEventType.ValidationFailed,
+                Outcome:   "StatusValidationFailed",
+                Username:  model.Username,
+                ClientIp:  clientIp,
+                TraceId:   traceId,
+                Detail:    null));
             return BadRequest(ApiResult.FromModelStateErrors(ModelState));
         }
 
-        var settings = _clientSettings.Value;
-        var recaptchaConfig = settings.Recaptcha;
-        if (recaptchaConfig?.Enabled == true && !string.IsNullOrWhiteSpace(recaptchaConfig.PrivateKey))
+        var request = new StatusCheckRequest(model.Username, model.CurrentPassword)
         {
-            if (!await _recaptchaVerifier.VerifyAsync(model.Recaptcha, "change_password", clientIp))
-            {
-                Audit("StatusRecaptchaFailed", model.Username, clientIp, SiemEventType.RecaptchaFailed);
-                return BadRequest(ApiResult.InvalidCaptcha());
-            }
-        }
+            Recaptcha = model.Recaptcha,
+        };
 
-        var status = await _statusReader.GetUserPasswordStatusAsync(model.Username, model.CurrentPassword);
+        var outcome = await _statusFlow.HandleAsync(request, new RequestContext(clientIp, traceId));
 
-        if (!status.Authenticated)
+        if (outcome.Disposition != StatusCheckDisposition.Ok)
         {
-            var code = status.Error ?? ApiErrorCode.InvalidCredentials;
-            Audit($"StatusFailed:{code}", model.Username, clientIp, MapErrorCodeToSiemEvent(code));
             var result = new ApiResult();
-            result.Errors.Add(RedactIfProduction(new ApiErrorItem(code)));  // STAB-013 collapse
+            result.Errors.Add(outcome.Error!);   // already redacted by the flow's IErrorRedactor
             return BadRequest(result);
         }
 
-        Audit("StatusChecked", model.Username, clientIp, SiemEventType.StatusChecked);
-
+        var status = outcome.Status!;
         return Ok(new StatusResponse(
             Authenticated: true,
             ExpiresUtc:    status.ExpiresUtc?.UtcDateTime.ToString("o"),
@@ -268,61 +261,4 @@ public sealed class PasswordController : ControllerBase
             Source:        status.Source.ToString(),
             Policy:        status.Policy));
     }
-
-    // ─── Private helpers ──────────────────────────────────────────────────────
-
-    private void Audit(string outcome, string username, string clientIp,
-        SiemEventType? siemEvent = null, string? detail = null)
-    {
-        _logger.LogInformation(
-            "PasswordChange outcome={Outcome} user={User} ip={Ip}",
-            outcome, username, clientIp);
-
-        if (siemEvent.HasValue)
-        {
-            var traceId = System.Diagnostics.Activity.Current?.TraceId.ToString() ?? "unknown";
-            _siemService.LogEvent(new AuditEvent(
-                EventType: siemEvent.Value,
-                Outcome:   outcome,
-                Username:  username,
-                ClientIp:  clientIp,
-                TraceId:   traceId,
-                Detail:    detail));
-        }
-    }
-
-    private static SiemEventType MapErrorCodeToSiemEvent(ApiErrorCode code) => code switch
-    {
-        ApiErrorCode.InvalidCredentials  => SiemEventType.InvalidCredentials,
-        ApiErrorCode.UserNotFound        => SiemEventType.UserNotFound,
-        ApiErrorCode.PortalLockout       => SiemEventType.PortalLockout,
-        ApiErrorCode.ApproachingLockout  => SiemEventType.ApproachingLockout,
-        ApiErrorCode.ChangeNotPermitted  => SiemEventType.ChangeNotPermitted,
-        _                                => SiemEventType.Generic,
-    };
-
-    /// <summary>
-    /// STAB-013 D-01: account-enumeration codes that MUST collapse to Generic on the wire
-    /// in Production. <see cref="ApiErrorCode.InvalidCredentials"/> and
-    /// <see cref="ApiErrorCode.UserNotFound"/> leak whether a username exists in AD, so they
-    /// are redacted. Deliberately EXCLUDED: <see cref="ApiErrorCode.ApproachingLockout"/> and
-    /// <see cref="ApiErrorCode.PortalLockout"/> — these leak only per-account portal-throttling
-    /// state (this portal is rate-limiting this account), never directory membership, so they
-    /// are safe to expose and are NOT an enumeration vector. SIEM granularity is preserved
-    /// independently (D-05); see GenericErrorMappingTests.Production_ApproachingLockout_*
-    /// / Production_PortalLockout_* for the regression guard.
-    /// </summary>
-    private static bool IsAccountEnumerationCode(ApiErrorCode code) =>
-        code is ApiErrorCode.InvalidCredentials or ApiErrorCode.UserNotFound;
-
-    /// <summary>
-    /// STAB-013: In Production, replace InvalidCredentials/UserNotFound with Generic (0)
-    /// to resist account enumeration. SIEM path is NOT affected — granularity preserved
-    /// upstream by MapErrorCodeToSiemEvent + Audit() call (see D-05).
-    /// </summary>
-    private ApiErrorItem RedactIfProduction(ApiErrorItem err) =>
-        _hostEnvironment.IsProduction() && IsAccountEnumerationCode(err.ErrorCode)
-            ? new ApiErrorItem(ApiErrorCode.Generic, err.Message)
-            : err;
-
 }

@@ -40,7 +40,7 @@ public sealed class ChangePasswordFlow(
 
         if (error is not null)
         {
-            Audit(MapErrorCodeToSiemEvent(error.ErrorCode), $"Failed:{error.ErrorCode}", request, context, error.Message);
+            Audit(SiemEventMapping.FromErrorCode(error.ErrorCode), $"Failed:{error.ErrorCode}", request, context, error.Message);
             return ChangePasswordOutcome.Changed(_redactor.Redact(error));
         }
 
@@ -62,14 +62,4 @@ public sealed class ChangePasswordFlow(
             ClientIp:  context.ClientIp,
             TraceId:   context.TraceId,
             Detail:    detail));
-
-    private static SiemEventType MapErrorCodeToSiemEvent(ApiErrorCode code) => code switch
-    {
-        ApiErrorCode.InvalidCredentials => SiemEventType.InvalidCredentials,
-        ApiErrorCode.UserNotFound       => SiemEventType.UserNotFound,
-        ApiErrorCode.PortalLockout      => SiemEventType.PortalLockout,
-        ApiErrorCode.ApproachingLockout => SiemEventType.ApproachingLockout,
-        ApiErrorCode.ChangeNotPermitted => SiemEventType.ChangeNotPermitted,
-        _                               => SiemEventType.Generic,
-    };
 }
