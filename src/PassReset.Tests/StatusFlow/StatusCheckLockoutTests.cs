@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using PassReset.Common;
+using PassReset.Tests.Fakes;
 using PassReset.Common.ChangeFlow;
 using PassReset.Common.StatusFlow;
 using Xunit;
@@ -46,13 +47,6 @@ public class StatusCheckLockoutTests
         }
 
         public Task<PasswordPolicy?> GetEffectivePasswordPolicyAsync() => Task.FromResult<PasswordPolicy?>(null);
-    }
-
-    private sealed class ManualClock(DateTimeOffset start) : TimeProvider
-    {
-        private DateTimeOffset _now = start;
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void Advance(TimeSpan by) => _now += by;
     }
 
     private sealed class PassthroughRedactor : IErrorRedactor

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using PassReset.Common;
+using PassReset.Tests.Fakes;
 
 namespace PassReset.Tests.Common;
 
@@ -14,13 +15,6 @@ public class LockoutStoreTests
     private const string Bad = "wrong";
     private const int Threshold = 3;
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(30);
-
-    private sealed class ManualClock(DateTimeOffset start) : TimeProvider
-    {
-        private DateTimeOffset _now = start;
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void Advance(TimeSpan by) => _now += by;
-    }
 
     /// <summary>Every bind fails with a wrong password.</summary>
     private sealed class AlwaysWrong : IPasswordChanger
@@ -96,18 +90,30 @@ public class LockoutStoreTests
     }
 
     [Fact]
-    public async Task AtTheHardCap_ExistingEntriesKeepCounting_NewUsernamesAreNotStored()
+    public async Task AtTheHardCap_ANewUsernameIsStillCounted_WhenEntriesBelowTheThresholdCanBeEvicted()
     {
         var (lockout, _) = Build();
-        await Fail(lockout, "dave");
-        await Fail(lockout, "dave");
-        await Flood(lockout, "flood", LockoutPasswordChangeProvider.HardCap - 1);
+        await Flood(lockout, "flood", LockoutPasswordChangeProvider.HardCap);
+
+        await Fail(lockout, "erin");
+        await Fail(lockout, "erin");
+        var third = await Fail(lockout, "erin");
+
+        Assert.Equal(ApiErrorCode.ApproachingLockout, third?.ErrorCode);
+        Assert.True(lockout.ActiveEntries <= LockoutPasswordChangeProvider.HardCap);
+    }
+
+    [Fact]
+    public async Task AtTheHardCap_WhenLockedEntriesFillTheStore_ANewUsernameIsNotStored_AndLockoutsKeepCounting()
+    {
+        var (lockout, _) = Build();
+        for (var round = 0; round < Threshold; round++)
+            await Flood(lockout, "locked", LockoutPasswordChangeProvider.HardCap);
 
         var newcomer = await Fail(lockout, "erin");
-        var dave = await Fail(lockout, "dave");
 
         Assert.Equal(LockoutPasswordChangeProvider.HardCap, lockout.ActiveEntries);
         Assert.Equal(ApiErrorCode.InvalidCredentials, newcomer?.ErrorCode);
-        Assert.Equal(ApiErrorCode.ApproachingLockout, dave?.ErrorCode);
+        Assert.Equal(ApiErrorCode.PortalLockout, (await Fail(lockout, "locked0"))?.ErrorCode);
     }
 }

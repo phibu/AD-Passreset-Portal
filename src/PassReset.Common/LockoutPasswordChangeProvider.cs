@@ -64,12 +64,18 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
 
     /// <summary>
     /// Upper bound on stored entries (about 100 bytes each, so roughly 10 MB). At the bound a
-    /// failure for a username that has no entry is not stored; existing entries keep counting.
+    /// failure for a username without an entry first triggers an inline sweep (at most once per
+    /// <see cref="CapSweepInterval"/>); only if the store is still full is that failure not stored.
+    /// Existing entries keep counting. Concurrent new usernames can overshoot the bound by a few
+    /// entries; it is a memory bound, not an exact limit.
     /// </summary>
     internal const int HardCap = 100_000;
 
+    /// <summary>Minimum time between two inline sweeps triggered by the hard cap.</summary>
+    internal static readonly TimeSpan CapSweepInterval = TimeSpan.FromSeconds(10);
+
     // Thread-safe counter store: key → (failure count, absolute expiry).
-    // Using ConcurrentDictionary + AddOrUpdate guarantees atomic increment without locks.
+    // AddOrUpdate makes each increment atomic; the hard-cap check before it is not (see HardCap).
     private readonly ConcurrentDictionary<string, (int Count, DateTimeOffset Expiry)> _counters
         = new(StringComparer.Ordinal);
 
@@ -79,6 +85,7 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
     private readonly ILogger<LockoutPasswordChangeProvider> _logger;
     private readonly TimeProvider _time;
     private readonly Timer _cleanupTimer;
+    private long _lastCapSweepUtcTicks = DateTimeOffset.MinValue.UtcTicks;
 
     /// <summary>Wraps both credentialed seams of one adapter with one shared counter.</summary>
     /// <param name="inner">The Password Changer to protect.</param>
@@ -99,7 +106,7 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
         _logger      = logger;
         _time        = timeProvider ?? TimeProvider.System;
 
-        // Sweep expired entries every 5 minutes to prevent unbounded dictionary growth.
+        // Sweep every 5 minutes: expired entries, then (above SoftCap) entries below the threshold.
         _cleanupTimer = new Timer(_ => SweepEntries(), null,
             TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
     }
@@ -221,14 +228,22 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
     {
         var window = _options.PortalLockoutWindow;
 
-        // Hard upper bound on memory: at the cap, a username without an entry is not stored.
-        // Existing entries (including every active lockout) keep counting.
+        // Hard upper bound on memory. At the cap, a new username first triggers a throttled
+        // inline sweep, so it is still counted while entries below the threshold can be evicted.
+        // Only when locked entries fill the store is the failure not stored. Existing entries
+        // (including every active lockout) always keep counting.
         if (!_counters.ContainsKey(key) && _counters.Count >= HardCap)
         {
-            _logger.LogWarning(
-                "Lockout store is at its hard cap ({Cap}); a failure for a new username was not counted",
-                HardCap);
-            return 0;
+            if (TryStartCapSweep(now))
+                SweepEntries();
+
+            if (_counters.Count >= HardCap)
+            {
+                _logger.LogWarning(
+                    "Lockout store is at its hard cap ({Cap}); a failure for a new username was not counted",
+                    HardCap);
+                return 0;
+            }
         }
 
         var (newCount, _) = _counters.AddOrUpdate(
@@ -240,6 +255,15 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
                     : (existing.Count + 1, existing.Expiry));        // keep original expiry (absolute window)
 
         return newCount;
+    }
+
+    /// <summary>True for at most one caller per <see cref="CapSweepInterval"/>.</summary>
+    private bool TryStartCapSweep(DateTimeOffset now)
+    {
+        var last = Interlocked.Read(ref _lastCapSweepUtcTicks);
+        if (now.UtcTicks - last < CapSweepInterval.Ticks)
+            return false;
+        return Interlocked.CompareExchange(ref _lastCapSweepUtcTicks, now.UtcTicks, last) == last;
     }
 
     /// <summary>
@@ -257,19 +281,24 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
         return CacheKeyPrefix + normalised;
     }
 
-    /// <summary>One eviction sweep, run by the timer every 5 minutes; internal for tests.</summary>
+    /// <summary>
+    /// One eviction sweep, run by the timer every 5 minutes and (throttled) at the hard cap;
+    /// internal for tests.
+    /// </summary>
     internal void SweepEntries()
     {
         var now = _time.GetUtcNow();
+        var expired = 0;
         var evicted = 0;
 
         _logger.LogDebug("lockout-eviction: sweep-start active={Active}", _counters.Count);
 
-        // Phase 1: Remove expired entries
+        // Phase 1: remove expired entries. Value-matched, so an entry that restarted its count
+        // during the sweep is kept.
         foreach (var kvp in _counters)
         {
-            if (now >= kvp.Value.Expiry && _counters.TryRemove(kvp.Key, out _))
-                evicted++;
+            if (now >= kvp.Value.Expiry && _counters.TryRemove(kvp))
+                expired++;
         }
 
         // Phase 2: over the soft cap, evict live entries BELOW the threshold, oldest first, down
@@ -306,7 +335,7 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
             }
         }
 
-        if (evicted > 0)
-            _logger.LogDebug("Evicted {Count} lockout entries", evicted);
+        if (expired + evicted > 0)
+            _logger.LogDebug("lockout-eviction: removed {Expired} expired and {Evicted} below-threshold entries", expired, evicted);
     }
 }

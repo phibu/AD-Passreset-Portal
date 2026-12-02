@@ -531,7 +531,7 @@ Server error and success messages returned from the API. All keys are optional; 
 | `ErrorRateLimitExceeded` | Built-in rate limiter (5 req / 5 min) triggered. |
 | `ErrorPwnedPasswordCheckFailed` | HIBP API was unreachable; change was blocked. |
 | `ErrorPortalLockout` | Portal lockout threshold reached; AD not contacted. |
-| `ErrorApproachingLockout` | Wrong password and one more attempt will trigger portal lockout. |
+| `ErrorApproachingLockout` | Failed sign-in (wrong password or unknown username) and one more attempt will trigger portal lockout. |
 
 ---
 
