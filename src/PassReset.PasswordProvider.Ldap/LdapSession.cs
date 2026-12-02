@@ -96,23 +96,20 @@ public sealed class LdapSession : ILdapSession
         }
     }
 
-    public bool VerifyUserPassword(string userDn, string password)
+    public UserPasswordCheck CheckUserPassword(string userDn, string password)
     {
         using var userConn = CreateUserConnection();
         try
         {
             userConn.Bind(new NetworkCredential(userDn, password));
-            return true;
-        }
-        catch (LdapException ex) when (LdapErrorMapping.IsCorrectPasswordBindRejection(ex.ServerErrorMessage))
-        {
-            // Correct password, but expired or must change at next logon: the change may proceed.
-            return true;
+            return UserPasswordCheck.Correct;
         }
         catch (LdapException ex)
         {
-            _logger.LogInformation(ex, "User bind failed before password change (expected on bad credentials)");
-            return false;
+            var check = LdapErrorMapping.ClassifyUserBindFailure(ex.ErrorCode, ex.ServerErrorMessage);
+            if (check == UserPasswordCheck.Unavailable)
+                _logger.LogError(ex, "User bind before password change failed for a non-credential reason");
+            return check;
         }
     }
 

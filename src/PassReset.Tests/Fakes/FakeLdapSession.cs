@@ -44,14 +44,19 @@ public sealed class FakeLdapSession : ILdapSession
 
     public int TryBindAsUserCallCount { get; private set; }
 
-    /// <summary>Configurable result for <see cref="VerifyUserPassword"/> (the pre-change password check). Defaults to verified.</summary>
-    public bool UserPasswordVerified { get; set; } = true;
+    /// <summary>Configurable result for <see cref="CheckUserPassword"/> (the pre-change password check). Defaults to correct.</summary>
+    public UserPasswordCheck UserPasswordCheckResult { get; set; } = UserPasswordCheck.Correct;
 
-    /// <summary>Optional per-call responder for <see cref="VerifyUserPassword"/>; overrides <see cref="UserPasswordVerified"/>.</summary>
-    public Func<string, string, bool>? VerifyUserPasswordResponder { get; set; }
+    /// <summary>
+    /// Optional per-call responder for <see cref="CheckUserPassword"/>; overrides <see cref="UserPasswordCheckResult"/>.
+    /// The contract tests use it to accept only the seeded password, like a real directory.
+    /// </summary>
+    public Func<string, string, UserPasswordCheck>? CheckUserPasswordResponder { get; set; }
 
-    /// <summary>The most recent (userDn, password) passed to <see cref="VerifyUserPassword"/>.</summary>
-    public (string UserDn, string Password)? LastPasswordVerify { get; private set; }
+    public int CheckUserPasswordCallCount { get; private set; }
+
+    /// <summary>The most recent (userDn, password) passed to <see cref="CheckUserPassword"/>.</summary>
+    public (string UserDn, string Password)? LastUserPasswordCheck { get; private set; }
 
     /// <summary>The most recent (userDn, password) passed to <see cref="TryBindAsUser"/>.</summary>
     public (string UserDn, string Password)? LastUserBind { get; private set; }
@@ -62,10 +67,11 @@ public sealed class FakeLdapSession : ILdapSession
         if (BindThrows is not null) throw BindThrows;
     }
 
-    public bool VerifyUserPassword(string userDn, string password)
+    public UserPasswordCheck CheckUserPassword(string userDn, string password)
     {
-        LastPasswordVerify = (userDn, password);
-        return VerifyUserPasswordResponder?.Invoke(userDn, password) ?? UserPasswordVerified;
+        CheckUserPasswordCallCount++;
+        LastUserPasswordCheck = (userDn, password);
+        return CheckUserPasswordResponder?.Invoke(userDn, password) ?? UserPasswordCheckResult;
     }
 
     public bool TryBindAsUser(string userDn, string password)

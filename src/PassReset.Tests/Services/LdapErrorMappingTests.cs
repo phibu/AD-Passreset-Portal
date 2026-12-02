@@ -46,14 +46,16 @@ public class LdapErrorMappingTests
     }
 
     [Theory]
-    [InlineData("80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data 532, v4563", true)] // password expired
-    [InlineData("80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data 773, v4563", true)] // must change at next logon
-    [InlineData("80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data 52e, v4563", false)] // wrong password
-    [InlineData("80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data 775, v4563", false)] // locked out
-    [InlineData("", false)]
-    [InlineData(null, false)]
-    public void IsCorrectPasswordBindRejection_TrueOnlyForExpiredOrMustChange(string? serverError, bool expected)
+    [InlineData(49, "80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data 532, v4563", UserPasswordCheck.Correct)] // password expired
+    [InlineData(49, "80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data 773, v4563", UserPasswordCheck.Correct)] // must change at next logon
+    [InlineData(49, "80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data 52e, v4563", UserPasswordCheck.Wrong)]   // wrong password
+    [InlineData(49, "80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data 775, v4563", UserPasswordCheck.Wrong)]   // locked out
+    [InlineData(49, null, UserPasswordCheck.Wrong)]
+    [InlineData(81, null, UserPasswordCheck.Unavailable)]  // server down
+    [InlineData(91, null, UserPasswordCheck.Unavailable)]  // connect error
+    public void ClassifyUserBindFailure_SeparatesWrongPasswordFromExpiredAndFromServerFaults(
+        int ldapResultCode, string? serverError, UserPasswordCheck expected)
     {
-        Assert.Equal(expected, LdapErrorMapping.IsCorrectPasswordBindRejection(serverError));
+        Assert.Equal(expected, LdapErrorMapping.ClassifyUserBindFailure(ldapResultCode, serverError));
     }
 }

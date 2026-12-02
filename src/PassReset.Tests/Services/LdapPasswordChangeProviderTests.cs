@@ -273,7 +273,7 @@ public class LdapPasswordChangeProviderTests
     {
         var (sut, fake) = Build(GroupAndAgeOptions());
         SeedRestrictedRecentlyChangedAlice(fake);
-        fake.UserPasswordVerified = false;
+        fake.UserPasswordCheckResult = UserPasswordCheck.Wrong;
 
         var result = await sut.PerformPasswordChangeAsync("alice", "WrongPass1!", "NewPass1!");
 
@@ -290,7 +290,35 @@ public class LdapPasswordChangeProviderTests
 
         await sut.PerformPasswordChangeAsync("alice", "OldPass1!", "NewPass1!");
 
-        Assert.Equal(("CN=Alice,OU=Users,DC=corp,DC=example,DC=com", "OldPass1!"), fake.LastPasswordVerify);
+        Assert.Equal(("CN=Alice,OU=Users,DC=corp,DC=example,DC=com", "OldPass1!"), fake.LastUserPasswordCheck);
+    }
+
+    [Fact]
+    public async Task PerformPasswordChangeAsync_WrongPassword_RecentlyChangedOnly_ReturnsInvalidCredentials()
+    {
+        var opts = GroupAndAgeOptions();
+        opts.RestrictedAdGroups = new();
+        var (sut, fake) = Build(opts);
+        SeedRestrictedRecentlyChangedAlice(fake);
+        fake.UserPasswordCheckResult = UserPasswordCheck.Wrong;
+
+        var result = await sut.PerformPasswordChangeAsync("alice", "WrongPass1!", "NewPass1!");
+
+        Assert.Equal(ApiErrorCode.InvalidCredentials, result?.ErrorCode);
+        Assert.Equal(0, fake.ModifyCallCount);
+    }
+
+    [Fact]
+    public async Task PerformPasswordChangeAsync_PasswordCheckUnavailable_ReturnsGeneric_NotInvalidCredentials()
+    {
+        var (sut, fake) = Build(GroupAndAgeOptions());
+        SeedRestrictedRecentlyChangedAlice(fake);
+        fake.UserPasswordCheckResult = UserPasswordCheck.Unavailable;
+
+        var result = await sut.PerformPasswordChangeAsync("alice", "OldPass1!", "NewPass1!");
+
+        Assert.Equal(ApiErrorCode.Generic, result?.ErrorCode);
+        Assert.Equal(0, fake.ModifyCallCount);
     }
 
     [Fact]

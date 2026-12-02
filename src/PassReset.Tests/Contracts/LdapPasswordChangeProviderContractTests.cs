@@ -84,8 +84,10 @@ public sealed class LdapPasswordChangeProviderContractTests : IPasswordChangerCo
 
         // The pre-change password check (a user bind) accepts only the seeded password,
         // like a real directory.
-        _fake.VerifyUserPasswordResponder = (userDn, password) =>
-            userDn != dn || string.Equals(password, currentPassword, StringComparison.Ordinal);
+        _fake.CheckUserPasswordResponder = (userDn, password) =>
+            userDn != dn || string.Equals(password, currentPassword, StringComparison.Ordinal)
+                ? UserPasswordCheck.Correct
+                : UserPasswordCheck.Wrong;
 
         // Credential-aware Modify rule: inspect the Delete(unicodePwd) bytes and
         // compare against the seeded current-password + a "weak" sentinel on new-password.

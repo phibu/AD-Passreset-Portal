@@ -121,10 +121,14 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
         // codes (ChangeNotPermitted, PasswordTooRecentlyChanged) are not redacted, so they must
         // reach only a caller who knows the password; otherwise they would show that the account
         // exists. A wrong password counts toward the portal lockout as InvalidCredentials.
-        if (!session.VerifyUserPassword(userDn, currentPassword))
+        switch (session.CheckUserPassword(userDn, currentPassword))
         {
-            _logger.LogInformation("Current password rejected for {Username}", username);
-            return new ApiErrorItem(ApiErrorCode.InvalidCredentials, MessageFor(ApiErrorCode.InvalidCredentials));
+            case UserPasswordCheck.Wrong:
+                _logger.LogWarning("Invalid current password for user {Username}", username);
+                return new ApiErrorItem(ApiErrorCode.InvalidCredentials, MessageFor(ApiErrorCode.InvalidCredentials));
+            case UserPasswordCheck.Unavailable:
+                // No verdict on the password: a directory fault must not count as a wrong password.
+                return new ApiErrorItem(ApiErrorCode.Generic, "Unexpected directory error.");
         }
 
         var opts = _options.Value;

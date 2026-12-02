@@ -43,11 +43,14 @@ public interface ILdapSession : IDisposable
     bool TryBindAsUser(string userDn, string password);
 
     /// <summary>
-    /// Verifies the user's current password before a Password Change, with an authenticating
-    /// bind on a fresh connection (does not disturb the service-account connection). Returns
-    /// true when the password is correct, including when AD refuses the bind only because the
-    /// password has expired or must change at next logon: those users must still be able to
-    /// change it. Returns false on a wrong password or any other bind failure.
+    /// Checks the user's current password before a Password Change, with an authenticating
+    /// bind on a fresh connection (does not disturb the service-account connection). Unlike
+    /// <see cref="TryBindAsUser"/>, an expired or must-change password counts as
+    /// <see cref="UserPasswordCheck.Correct"/> (those users must still be able to change it), and
+    /// a server or transport fault is <see cref="UserPasswordCheck.Unavailable"/>, not a wrong password.
     /// </summary>
-    bool VerifyUserPassword(string userDn, string password);
+    /// <param name="userDn">The resolved distinguished name of the user.</param>
+    /// <param name="password">The current password to check.</param>
+    /// <returns>Correct, Wrong or Unavailable (see <see cref="LdapErrorMapping.ClassifyUserBindFailure"/>).</returns>
+    UserPasswordCheck CheckUserPassword(string userDn, string password);
 }

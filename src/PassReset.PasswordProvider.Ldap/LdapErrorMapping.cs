@@ -18,9 +18,9 @@ public static class LdapErrorMapping
 {
     // Well-known Win32 codes surfaced via AD's extendedError DWORD.
     private const uint ERROR_PASSWORD_RESTRICTION   = 0x0000052D;
+    private const uint ERROR_PASSWORD_EXPIRED       = 0x00000532;
     private const uint ERROR_ACCOUNT_DISABLED       = 0x00000533;
     private const uint ERROR_LOGON_TYPE_NOT_GRANTED = 0x00000534;
-    private const uint ERROR_PASSWORD_EXPIRED       = 0x00000532;
     private const uint ERROR_PASSWORD_MUST_CHANGE   = 0x00000773;
     private const uint ERROR_ACCOUNT_LOCKED_OUT     = 0x00000775;
 
@@ -53,13 +53,23 @@ public static class LdapErrorMapping
     }
 
     /// <summary>
-    /// True when a user bind failed although the password was correct: AD rejects the bind of an
-    /// account whose password has expired (<c>data 532</c>) or must change at next logon
-    /// (<c>data 773</c>), but only after it has checked the password. A wrong password gives
-    /// <c>data 52e</c>, so these 2 codes prove the password. Such a user may still change it.
+    /// Classifies a failed user bind (the pre-change password check).
+    /// <list type="bullet">
+    ///   <item><description>LDAP result 49 with <c>data 532</c> (expired) or <c>data 773</c> (must change at
+    ///     next logon) gives <see cref="UserPasswordCheck.Correct"/>: AD reports these only after the password
+    ///     matched (a wrong password gives <c>data 52e</c>), and such a user may still change it.</description></item>
+    ///   <item><description>Any other LDAP result 49 gives <see cref="UserPasswordCheck.Wrong"/>.</description></item>
+    ///   <item><description>Any other result (server down, TLS, connection) gives <see cref="UserPasswordCheck.Unavailable"/>:
+    ///     no verdict on the password, so it must not count as a wrong password.</description></item>
+    /// </list>
     /// </summary>
-    public static bool IsCorrectPasswordBindRejection(string? serverErrorMessage) =>
-        ExtractExtendedError(serverErrorMessage) is ERROR_PASSWORD_EXPIRED or ERROR_PASSWORD_MUST_CHANGE;
+    public static UserPasswordCheck ClassifyUserBindFailure(int ldapResultCode, string? serverErrorMessage)
+    {
+        if (ldapResultCode != 49) return UserPasswordCheck.Unavailable;
+        return ExtractExtendedError(serverErrorMessage) is ERROR_PASSWORD_EXPIRED or ERROR_PASSWORD_MUST_CHANGE
+            ? UserPasswordCheck.Correct
+            : UserPasswordCheck.Wrong;
+    }
 
     /// <summary>
     /// Parses the Win32 DWORD from an AD <see cref="DirectoryResponse.ErrorMessage"/> string of the
