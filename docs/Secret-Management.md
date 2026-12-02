@@ -147,6 +147,15 @@ Environment variables (Option 1) continue to override anything the admin UI writ
 
 See `docs/Admin-UI.md` for the full operator guide.
 
+### Option 5: Secret files (containers)
+
+Set `PASSRESET_SECRETS_DIR` to a directory and the portal reads each file in it as one setting:
+the file name is the setting's environment-variable name (for example
+`PasswordChangeOptions__ServiceAccountPassword`) and the content is the value (a trailing newline
+is ignored). Docker and Compose secrets land in `/run/secrets`, which the container image sets as
+the default. Environment variables with the same name still win. See
+[Deployment.md § Docker](Deployment.md#docker).
+
 ## Credential Rotation
 
 When a secret changes (e.g., LDAP service account password is rotated in AD):

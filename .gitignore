@@ -68,3 +68,7 @@ desktop.ini
 
 # ── Local agent skills / config (not checked in) ─────────────────────────────
 .agents/
+
+# ── Docker deployment (deploy/docker) — operator copies, never commit ───────
+deploy/docker/passreset.env
+deploy/docker/secrets/

@@ -100,6 +100,8 @@ export function PasswordForm({ settings, onSuccess, initialUsername = '' }: Prop
   // (hide indicator on HIBP outage) unless operator explicitly sets it to false,
   // in which case the warning Alert is rendered.
   const hibpFailOpen = settings.failOpenOnPwnedCheckUnavailable !== false;
+  // Issue #113: the server reports whether the online check is on at all.
+  const hibpEnabled = settings.pwnedCheckEnabled !== false;
 
   // Assemble the Form Validation inputs from settings + the compiled regexes.
   // Regex compilation (with bad-pattern guarding) stays in this component; the
@@ -195,7 +197,11 @@ export function PasswordForm({ settings, onSuccess, initialUsername = '' }: Prop
 
       {/* AD password policy panel (FEAT-002 / STAB-021) — rendered above Username by default */}
       {settings.showAdPasswordPolicy && (
-        <AdPasswordPolicyPanel policy={adPolicy} loading={adPolicyLoading} />
+        <AdPasswordPolicyPanel
+          policy={adPolicy}
+          loading={adPolicyLoading}
+          text={settings.passwordRequirements}
+        />
       )}
 
       {/* Username */}
@@ -238,7 +244,7 @@ export function PasswordForm({ settings, onSuccess, initialUsername = '' }: Prop
         type={showNew ? 'text' : 'password'}
         value={newPassword}
         onChange={e => setNewPassword(e.target.value)}
-        onBlur={e => hibpCheck(e.target.value)}
+        onBlur={hibpEnabled ? e => hibpCheck(e.target.value) : undefined}
         autoComplete="new-password"
         inputProps={{ maxLength: 256 }}
         InputProps={{
@@ -261,7 +267,9 @@ export function PasswordForm({ settings, onSuccess, initialUsername = '' }: Prop
       />
 
       {/* FEAT-004: HIBP breach indicator (blur-triggered, debounced, k-anonymity) */}
-      <HibpIndicator state={hibpState} count={hibpCount} failOpen={hibpFailOpen} />
+      {hibpEnabled && (
+        <HibpIndicator state={hibpState} count={hibpCount} failOpen={hibpFailOpen} />
+      )}
 
       {/* FEAT-003: clipboard auto-clear countdown / cleared chip */}
       <ClipboardCountdown remaining={clipboardRemaining} state={clipboardState} />

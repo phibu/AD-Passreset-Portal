@@ -145,4 +145,26 @@ public class EnvironmentVariableOverrideTests : IDisposable
 
         Assert.Equal("FromAppSettings", options.Value.Password);
     }
+
+    [Fact]
+    public void SecretFile_InSecretsDirectory_SuppliesSetting()
+    {
+        // Issue #116: container secrets are files named by the setting's env-var name
+        // (e.g. Docker/Compose secrets under /run/secrets), read when PASSRESET_SECRETS_DIR is set.
+        var dir = Directory.CreateTempSubdirectory("secrets-");
+        try
+        {
+            File.WriteAllText(Path.Combine(dir.FullName, "PasswordChangeOptions__ServiceAccountPassword"), "svc-from-file\n");
+            SetEnv("PASSRESET_SECRETS_DIR", dir.FullName);
+
+            using var factory = new EnvVarFactory();
+            var options = factory.Services.GetRequiredService<IOptions<PasswordChangeOptions>>();
+
+            Assert.Equal("svc-from-file", options.Value.ServiceAccountPassword);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
 }

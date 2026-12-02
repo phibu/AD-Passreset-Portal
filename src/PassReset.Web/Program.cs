@@ -63,6 +63,10 @@ try
     // to the Windows Application Event Log under source 'PassReset' before IIS returns 502.
     builder.Services.AddOptions<ClientSettings>()
         .Bind(builder.Configuration.GetSection(nameof(ClientSettings)))
+        // Issue #113: the client learns the effective pwned-check state from the one
+        // server option; it is derived here, never configured under ClientSettings.
+        .PostConfigure<IOptions<PasswordChangeOptions>>((client, pco) =>
+            client.PwnedCheckEnabled = pco.Value.RemotePwnedCheckEnabled)
         .ValidateOnStart();
     builder.Services.AddSingleton<IValidateOptions<ClientSettings>, ClientSettingsValidator>();
 
@@ -124,8 +128,8 @@ try
     // Registered against both the concrete type (for PasswordChangeProvider's existing
     // constructor dependency) and the IPwnedPasswordChecker interface (for the new
     // pwned-check controller endpoint — FEAT-004).
-    // Phase 12: pass disabled=true when LocalPwnedPasswordsPath is configured so the
-    // remote HIBP API is not called when a local corpus is authoritative.
+    // Issue #113: pass disabled=true unless the remote check is effectively on
+    // (PwnedCheckEnabled and no authoritative offline corpus) so no HIBP call is ever made.
     builder.Services.AddHttpClient("pwned", c =>
     {
         c.BaseAddress = new Uri("https://api.pwnedpasswords.com/");
@@ -144,8 +148,7 @@ try
         var opts = sp.GetRequiredService<IOptions<PasswordChangeOptions>>().Value;
         var http = sp.GetRequiredService<IHttpClientFactory>().CreateClient("pwned");
         var logger = sp.GetRequiredService<ILogger<PwnedPasswordChecker>>();
-        var disabled = !string.IsNullOrWhiteSpace(opts.LocalPolicy?.LocalPwnedPasswordsPath);
-        return new PwnedPasswordChecker(http, logger, disabled: disabled);
+        return new PwnedPasswordChecker(http, logger, disabled: !opts.RemotePwnedCheckEnabled);
     });
     builder.Services.AddTransient<IPwnedPasswordChecker>(sp =>
         sp.GetRequiredService<PwnedPasswordChecker>());
@@ -206,7 +209,14 @@ try
     ((IConfigurationBuilder)builder.Configuration).Add(new SecretConfigurationSource(
         () => new SecretStore(bootstrapProtector, secretsPath, bootstrapLogger)));
 
-    // Re-add environment variables AFTER the secret source so they retain precedence.
+    // Issue #116: container secrets as files. When PASSRESET_SECRETS_DIR is set (the image
+    // sets /run/secrets), each file is one setting: its name is the env-var name
+    // (e.g. PasswordChangeOptions__ServiceAccountPassword) and its content the value.
+    var secretsDir = builder.Configuration["PASSRESET_SECRETS_DIR"];
+    if (!string.IsNullOrWhiteSpace(secretsDir))
+        builder.Configuration.AddKeyPerFile(secretsDir, optional: true);
+
+    // Re-add environment variables AFTER the secret sources so they retain precedence.
     builder.Configuration.AddEnvironmentVariables();
 
     // Razor Pages for the admin UI — only registered when the admin feature is opt-in
@@ -627,6 +637,21 @@ catch (OptionsValidationException ex)
     Log.Fatal(ex, "PassReset configuration validation failed at startup: {Failures}",
         string.Join(" | ", ex.Failures ?? []));
     throw;
+}
+catch (AggregateException ex) when (
+    ex.InnerExceptions.Count > 0 && ex.InnerExceptions.All(e => e is OptionsValidationException))
+{
+    // ValidateOnStart failures surface here when the host starts (app.Run), wrapped in an
+    // AggregateException. Report them like the case above and exit with 1 instead of an
+    // unhandled-exception crash (exit 139 on Linux), so a container stops with a plain
+    // configuration error. WebApplicationFactory never reaches app.Run, so tests are unaffected.
+    var validation = ex.InnerExceptions.Cast<OptionsValidationException>().ToList();
+    foreach (var inner in validation)
+        StartupValidationFailureLogger.LogToEventLog(inner);
+    Log.Fatal("PassReset configuration validation failed at startup: {Failures}",
+        string.Join(" | ", validation.SelectMany(v => v.Failures ?? [])));
+    Log.CloseAndFlush();
+    return 1;
 }
 // NOTE: Do NOT add a broad `catch (Exception)` or a `finally { Log.CloseAndFlush(); }`
 // here. WebApplicationFactory<Program> / HostFactoryResolver re-enters this top-level

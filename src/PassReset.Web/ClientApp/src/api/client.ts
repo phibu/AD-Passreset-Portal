@@ -83,7 +83,8 @@ export async function checkStatus(req: StatusCheckRequest): Promise<StatusRespon
 // FEAT-004: POST the 5-char SHA-1 prefix and receive the raw HIBP range body.
 // Returns null on network error. A 503 response still parses as a valid
 // PwnedCheckResponse with unavailable=true so the caller can render the
-// fail-closed warning state.
+// fail-closed warning state. A 404 means the operator switched the online check
+// off (issue #113) and resolves to disabled=true, which the hook renders as nothing.
 export async function postPwnedCheck(
   prefix: string,
   signal?: AbortSignal,
@@ -99,6 +100,10 @@ export async function postPwnedCheck(
     // 429 / 5xx / any other non-OK: try to parse the body (the 503 fail-closed
     // path returns a valid JSON PwnedCheckResponse). If parsing fails, treat as
     // unavailable so the indicator falls through to the warning/hidden state.
+    if (res.status === 404) {
+      return { suffixes: '', unavailable: false, disabled: true };
+    }
+
     if (!res.ok) {
       try {
         const body = (await res.json()) as PwnedCheckResponse;

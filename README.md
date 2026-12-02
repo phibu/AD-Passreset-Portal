@@ -64,8 +64,8 @@ AD-Passreset-Portal is a .NET 10‑based Active Directory password‑change port
 | Platform | Status | Provider | Setup guide |
 |---|---|---|---|
 | Windows Server 2019 / 2022 / 2025 (IIS) | Supported | Windows (default) | [`docs/IIS-Setup.md`](docs/IIS-Setup.md) + [`docs/AD-ServiceAccount-Setup.md`](docs/AD-ServiceAccount-Setup.md) |
-| Linux (any `net10.0` host) | Supported (v2.0+) | LDAP | [`docs/AD-ServiceAccount-LDAP-Setup.md`](docs/AD-ServiceAccount-LDAP-Setup.md) |
-| macOS / Docker | Supported (v2.0+) | LDAP | [`docs/AD-ServiceAccount-LDAP-Setup.md`](docs/AD-ServiceAccount-LDAP-Setup.md) |
+| Linux (any `net10.0` host) / Docker | Supported (v2.0+) | LDAP | [`docs/Deployment.md#docker`](docs/Deployment.md#docker) + [`docs/AD-ServiceAccount-LDAP-Setup.md`](docs/AD-ServiceAccount-LDAP-Setup.md) |
+| macOS | Supported (v2.0+) | LDAP | [`docs/AD-ServiceAccount-LDAP-Setup.md`](docs/AD-ServiceAccount-LDAP-Setup.md) |
 
 Existing Windows deployments upgrade to v2.0 with no config changes — `PasswordChangeOptions.ProviderMode` defaults to `Auto`, which selects the Windows provider on Windows.
 

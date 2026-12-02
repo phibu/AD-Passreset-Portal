@@ -30,6 +30,42 @@ public class ClientSettings
     /// Seconds after generator copy before clipboard is auto-cleared (only if content still matches). 0 disables. Default 30.
     /// </summary>
     public int ClipboardClearSeconds { get; set; } = 30;
+
+    /// <summary>
+    /// Operator text for the password-requirements panel (issue #114). Unset entries keep
+    /// the built-in wording.
+    /// </summary>
+    public PasswordRequirementsText? PasswordRequirements { get; set; }
+
+    /// <summary>
+    /// Effective state of the online HaveIBeenPwned check, sent to the client so the form can
+    /// hide the breach indicator and skip the pre-check. Derived at startup from
+    /// <c>PasswordChangeOptions.RemotePwnedCheckEnabled</c> (issue #113); the internal setter keeps
+    /// the configuration binder from reading it under <c>ClientSettings</c>.
+    /// </summary>
+    public bool PwnedCheckEnabled { get; internal set; } = true;
+}
+
+/// <summary>
+/// Overrides for each line of the password-requirements panel. <c>{0}</c> is replaced with
+/// the live AD policy value for that line; a null or empty entry renders the built-in text.
+/// </summary>
+public sealed class PasswordRequirementsText
+{
+    /// <summary>Built-in: <c>Minimum {0} characters</c>.</summary>
+    public string? MinLength { get; set; }
+
+    /// <summary>Built-in: <c>Must include uppercase, lowercase, number, and symbol</c> (no placeholder).</summary>
+    public string? RequiresComplexity { get; set; }
+
+    /// <summary>Built-in: <c>Cannot reuse last {0} passwords</c>.</summary>
+    public string? HistoryLength { get; set; }
+
+    /// <summary>Built-in: <c>Minimum age: {0} day(s) before it can be changed again</c>.</summary>
+    public string? MinAgeDays { get; set; }
+
+    /// <summary>Built-in: <c>Password expires after {0} days</c>.</summary>
+    public string? MaxAgeDays { get; set; }
 }
 
 public sealed class BrandingSettings

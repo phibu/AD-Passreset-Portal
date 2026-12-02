@@ -148,6 +148,65 @@ jobs:
             || { echo "::error::ProviderMode=Auto did not wire the LDAP adapter on Linux"; exit 1; }
           echo "Smoke start OK: Auto -> LdapPasswordChangeProvider"
 
+  docker-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6.0.2
+
+      - name: Build image
+        run: docker build -t passreset:ci .
+
+      - name: Fails fast without LDAP settings
+        run: |
+          set +e
+          docker run --rm --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges:true passreset:ci > noldap.log 2>&1
+          code=$?
+          set -e
+          cat noldap.log
+          [ "$code" = "1" ] || { echo "::error::Expected exit 1 without LDAP settings, got $code"; exit 1; }
+          grep -q 'configuration validation failed' noldap.log \
+            || { echo "::error::No configuration error in the log"; exit 1; }
+          grep -q 'ServiceAccountPassword is required' noldap.log \
+            || { echo "::error::Missing-setting message not found"; exit 1; }
+
+      - name: Hardened compose deployment reports healthy
+        working-directory: deploy/docker
+        run: |
+          # Stand-in "domain controller": the AD probe only needs a TCP accept.
+          python3 -c "
+          import socket
+          s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          s.bind(('0.0.0.0', 6360)); s.listen(50)
+          while True:
+              c, _ = s.accept(); c.close()
+          " &
+          sed -e 's/dc01.example.invalid/dc.test/' -e 's/LdapPort=636/LdapPort=6360/' \
+            passreset.env.example > passreset.env
+          mkdir -p secrets && printf '%s' 'ci-placeholder' > secrets/ldap_service_account_password
+          cat > ci.override.yaml <<'YAML'
+          services:
+            passreset:
+              image: passreset:ci
+              build: !reset null
+              extra_hosts:
+                - "dc.test:host-gateway"
+          YAML
+          docker compose -f compose.yaml -f ci.override.yaml up -d
+          status=starting
+          for i in $(seq 1 45); do
+            status=$(docker inspect passreset-passreset-1 -f '{{.State.Health.Status}}')
+            [ "$status" = "healthy" ] && break
+            sleep 2
+          done
+          docker compose -f compose.yaml -f ci.override.yaml logs
+          [ "$status" = "healthy" ] || { echo "::error::Container health is '$status'"; exit 1; }
+          docker inspect passreset-passreset-1 \
+            -f '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}' | tee hardening.txt
+          grep -q '^1654 true \[ALL\]$' hardening.txt \
+            || { echo "::error::Container is not non-root / read-only / cap-dropped"; exit 1; }
+          docker compose -f compose.yaml -f ci.override.yaml down -v
+
   powershell-quality:
     runs-on: windows-latest
     steps:

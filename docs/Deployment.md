@@ -15,7 +15,7 @@ The installer (`deploy/Install-PassReset.ps1`) selects the mode via `-HostingMod
 | **IIS** (default) | Domain-joined Windows servers, existing IIS estates | IIS HTTPS binding | [IIS-Setup.md](IIS-Setup.md) |
 | **Windows Service** | Windows hosts without IIS; self-contained service | Kestrel (`Kestrel:HttpsCert`) | [§ Service mode](#service-mode) below |
 | **Console** | Debugging, non-IIS hosts, container-style foreground runs | Kestrel | [§ Console mode](#console-mode) below |
-| **Linux / Docker** | Any `net10.0` host (LDAP provider) | reverse proxy / Kestrel | [AD-ServiceAccount-LDAP-Setup.md](AD-ServiceAccount-LDAP-Setup.md) |
+| **Linux / Docker** | Any `net10.0` host (LDAP provider) | reverse proxy / Kestrel | [§ Docker](#docker) below + [AD-ServiceAccount-LDAP-Setup.md](AD-ServiceAccount-LDAP-Setup.md) |
 
 Mode is captured once at startup. `HostingModeDetector` auto-detects IIS (via the
 `ASPNETCORE_IIS_HTTPAUTH` environment variable) and Windows Service (via
@@ -121,6 +121,108 @@ pwsh -File .\deploy\Install-PassReset.ps1 -HostingMode Console -PublishFolder ".
 
 Console mode uses Kestrel and the same `Kestrel:HttpsCert` configuration as Service mode. Stop with
 `Ctrl+C`. There is no service registration and no IIS dependency.
+
+---
+
+## Docker
+
+Runs the portal as a container on a Linux host with the LDAP provider. The repository ships a
+multi-stage [`Dockerfile`](../Dockerfile) (builds the SPA, publishes the .NET host for Linux,
+runs on the ASP.NET runtime image) and a Compose file in [`deploy/docker/`](../deploy/docker/).
+
+```sh
+cd deploy/docker
+cp passreset.env.example passreset.env            # replace every placeholder
+mkdir -p secrets && chmod 700 secrets
+printf '%s' '<service-account password>' > secrets/ldap_service_account_password
+docker compose up -d --build
+docker compose ps                                 # STATUS shows (healthy) once ready
+```
+
+Prepare the service account and LDAPS trust first:
+[AD-ServiceAccount-LDAP-Setup.md](AD-ServiceAccount-LDAP-Setup.md).
+
+### Defaults the image sets
+
+| Setting | Value | Why |
+|---|---|---|
+| `ASPNETCORE_ENVIRONMENT` | `Production` | Production error redaction; the debug provider cannot start. |
+| `WebSettings__UseDebugProvider` | `false` | Never the debug provider. |
+| `PasswordChangeOptions__ProviderMode` | `Ldap` | The only directory adapter on Linux. |
+| `PasswordChangeOptions__UseAutomaticContext` | `false` | Turns on validation of the LDAP settings at startup. |
+| `Kestrel__Endpoints__Https__Url` | `http://+:8080` | Plain HTTP inside the container; TLS ends at the reverse proxy. |
+| `WebSettings__EnableHttpsRedirect` | `false` | The proxy, not the portal, redirects to HTTPS. |
+| `ASPNETCORE_FORWARDEDHEADERS_ENABLED` | `true` | Client IP comes from `X-Forwarded-For` (rate limiting, SIEM). |
+| `AdminSettings__Enabled` | `false` | No admin listener. |
+| `PASSRESET_SECRETS_DIR` | `/run/secrets` | Reads Docker / Compose secret files (see below). |
+
+### Required settings
+
+The container **exits with code 1** and logs `PassReset configuration validation failed at
+startup: …` (naming each missing key) unless all of these are set:
+
+| Setting | Source |
+|---|---|
+| `PasswordChangeOptions__LdapHostnames__0` | `passreset.env` |
+| `PasswordChangeOptions__BaseDn` | `passreset.env` |
+| `PasswordChangeOptions__ServiceAccountDn` | `passreset.env` |
+| `PasswordChangeOptions__ServiceAccountPassword` | secret file `secrets/ldap_service_account_password` |
+
+Any other key in [appsettings-Production.md](appsettings-Production.md) can be set in
+`passreset.env` as `Section__Key` (array items as `Section__Key__0`).
+
+### Secrets
+
+Secrets come only from the environment or from secret files, one setting per file. With
+`PASSRESET_SECRETS_DIR` set, the portal reads every file in that directory as one setting: the
+file name is the setting's environment-variable name and the content is the value. Compose
+mounts each secret under `/run/secrets/<target>`, so the shipped `compose.yaml` maps
+`secrets/ldap_service_account_password` to `PasswordChangeOptions__ServiceAccountPassword`. Add
+other secrets the same way (for example target `SmtpSettings__Password`). An environment variable
+with the same name wins over a secret file. Keep `passreset.env` free of passwords;
+`deploy/docker/passreset.env` and `deploy/docker/secrets/` are git-ignored.
+
+### Hardening
+
+`compose.yaml` runs the container as the image's non-root `app` user (UID 1654) with a
+read-only root filesystem, all Linux capabilities dropped, `no-new-privileges`, and a 64 MB
+`tmpfs` on `/tmp`. The image's `HEALTHCHECK` calls `GET /api/health` every 30 s; `docker compose
+ps` shows `(healthy)` when the directory is reachable (see
+[appsettings-Production.md](appsettings-Production.md) for `HealthCheckSettings`). Logs go to
+stdout (`docker compose logs`).
+
+### Volumes
+
+| Volume | Mount | Content |
+|---|---|---|
+| `keys` | `/var/lib/passreset/keys` | ASP.NET data-protection keys. Keep it across upgrades. On Linux the keys are stored unencrypted (the startup log warns about this), so restrict access to the volume. |
+| `brand` | `/var/lib/passreset/brand` | Logo and favicon served under `/brand/` (`ClientSettings__Branding__LogoFileName`, `…__FaviconFileName`). |
+
+### Reverse proxy and TLS
+
+`compose.yaml` publishes the portal on `127.0.0.1:8080` only. Run a TLS-terminating reverse proxy
+on the same host and forward to it, passing the client address:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name passreset.example.invalid;
+    ssl_certificate     /etc/ssl/passreset/fullchain.pem;
+    ssl_certificate_key /etc/ssl/passreset/privkey.pem;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}
+```
+
+The portal trusts `X-Forwarded-For` from whoever connects to port 8080, so only the proxy may
+reach that port. If the proxy runs in another container, put both on a private Compose network
+and remove the `ports:` entry instead of publishing 8080.
 
 ---
 
