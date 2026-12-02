@@ -26,6 +26,8 @@ This document lists known constraints and design trade-offs in PassReset. These 
 
 - **STAB-013 wire-vs-SIEM divergence**: In Production, the API collapses `InvalidCredentials` and `UserNotFound` error responses to `ApiErrorCode.Generic` (0) on the wire to resist account-enumeration. SIEM events retain the granular distinction (one shared mapping, `SiemEventMapping.FromErrorCode`, used by both the Password Change and the Status Check) so SOC operators can still triage the two failure modes from syslog alone. In Development/Test environments, specific codes are preserved for debugging (D-03).
 
+- **The current password is verified with a logon before a change**: Both modes check the current password with a logon to the domain controller (Windows: a network logon; LDAP: a user bind) before the change. An account that cannot log on to the domain controller (for example because of logon hours or a workstation restriction) cannot change its password through the portal. An expired password or one that must change at next logon still passes.
+
 - **Response timing can differ between unknown and real accounts**: An unknown username and a real account get the same portal lockout sequence (ADR-0003). The time to answer can still differ, because a real account needs a bind and an unknown one fails at the lookup. The portal does not equalise response times.
 
 ## Password Policy

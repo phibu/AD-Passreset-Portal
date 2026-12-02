@@ -117,6 +117,16 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
                 "User not found in directory.") { FieldName = nameof(username) };
         }
 
+        // Verify the current password BEFORE any account-state check. The group and minimum-age
+        // codes (ChangeNotPermitted, PasswordTooRecentlyChanged) are not redacted, so they must
+        // reach only a caller who knows the password; otherwise they would show that the account
+        // exists. A wrong password counts toward the portal lockout as InvalidCredentials.
+        if (!session.VerifyUserPassword(userDn, currentPassword))
+        {
+            _logger.LogInformation("Current password rejected for {Username}", username);
+            return new ApiErrorItem(ApiErrorCode.InvalidCredentials, MessageFor(ApiErrorCode.InvalidCredentials));
+        }
+
         var opts = _options.Value;
 
         // Group membership policy: deny if user is in any RestrictedAdGroups,

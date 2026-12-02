@@ -44,4 +44,16 @@ public class LdapErrorMappingTests
         var actual = LdapErrorMapping.ExtractExtendedError(errorMessage);
         Assert.Equal(expected, actual);
     }
+
+    [Theory]
+    [InlineData("80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data 532, v4563", true)] // password expired
+    [InlineData("80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data 773, v4563", true)] // must change at next logon
+    [InlineData("80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data 52e, v4563", false)] // wrong password
+    [InlineData("80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data 775, v4563", false)] // locked out
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void IsCorrectPasswordBindRejection_TrueOnlyForExpiredOrMustChange(string? serverError, bool expected)
+    {
+        Assert.Equal(expected, LdapErrorMapping.IsCorrectPasswordBindRejection(serverError));
+    }
 }

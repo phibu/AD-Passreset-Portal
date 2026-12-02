@@ -239,6 +239,72 @@ public class LdapPasswordChangeProviderTests
         Assert.Equal(0, fake.ModifyCallCount);
     }
 
+    // ----- Account-state codes only after the current password is verified --------------------
+
+    private static PasswordChangeOptions GroupAndAgeOptions() => new()
+    {
+        AllowedUsernameAttributes = new[] { "samaccountname" },
+        RestrictedAdGroups = new() { "Domain Admins" },
+        EnforceMinimumPasswordAge = true,
+        BaseDn = "DC=corp,DC=example,DC=com",
+        ServiceAccountDn = "CN=svc,DC=corp,DC=example,DC=com",
+        ServiceAccountPassword = "svcpw",
+        LdapHostnames = new[] { "dc01.corp.example.com" },
+        LdapPort = 636,
+    };
+
+    /// <summary>Alice exists, is in a restricted group, and changed her password 1 hour ago.</summary>
+    private static void SeedRestrictedRecentlyChangedAlice(FakeLdapSession fake)
+    {
+        fake.OnSearch(
+            "(sAMAccountName=alice)",
+            MakeResponse(MakeEntry("CN=Alice,OU=Users,DC=corp,DC=example,DC=com")));
+        fake.OnSearch(
+            "(objectClass=user)",
+            MakeResponse(MakeEntry("CN=Alice,OU=Users,DC=corp,DC=example,DC=com",
+                (LdapAttributeNames.MemberOf, "CN=Domain Admins,CN=Users,DC=corp,DC=example,DC=com"),
+                (LdapAttributeNames.PwdLastSet, DateTime.UtcNow.AddHours(-1).ToFileTimeUtc().ToString()))));
+        fake.RootDse = MakeEntry("",
+            (LdapAttributeNames.MinPwdAge, (-TimeSpan.FromDays(1).Ticks).ToString()));
+    }
+
+    [Fact]
+    public async Task PerformPasswordChangeAsync_WrongPassword_ReturnsInvalidCredentials_BeforeAnyAccountStateCheck()
+    {
+        var (sut, fake) = Build(GroupAndAgeOptions());
+        SeedRestrictedRecentlyChangedAlice(fake);
+        fake.UserPasswordVerified = false;
+
+        var result = await sut.PerformPasswordChangeAsync("alice", "WrongPass1!", "NewPass1!");
+
+        Assert.Equal(ApiErrorCode.InvalidCredentials, result?.ErrorCode);
+        Assert.Equal(1, fake.SearchCallCount);   // only the user lookup: no group or age read
+        Assert.Equal(0, fake.ModifyCallCount);
+    }
+
+    [Fact]
+    public async Task PerformPasswordChangeAsync_VerifiesTheCurrentPasswordAgainstTheResolvedDn()
+    {
+        var (sut, fake) = Build(GroupAndAgeOptions());
+        SeedRestrictedRecentlyChangedAlice(fake);
+
+        await sut.PerformPasswordChangeAsync("alice", "OldPass1!", "NewPass1!");
+
+        Assert.Equal(("CN=Alice,OU=Users,DC=corp,DC=example,DC=com", "OldPass1!"), fake.LastPasswordVerify);
+    }
+
+    [Fact]
+    public async Task PerformPasswordChangeAsync_CorrectPassword_StillGetsTheAccountStateCode()
+    {
+        var (sut, fake) = Build(GroupAndAgeOptions());
+        SeedRestrictedRecentlyChangedAlice(fake);
+
+        var result = await sut.PerformPasswordChangeAsync("alice", "OldPass1!", "NewPass1!");
+
+        Assert.Equal(ApiErrorCode.ChangeNotPermitted, result?.ErrorCode);
+        Assert.Equal(0, fake.ModifyCallCount);
+    }
+
     // ----- ExtractCommonName: RFC 4514 RDN escape handling -----------------------------------
 
     [Theory]

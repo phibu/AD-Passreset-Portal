@@ -20,6 +20,7 @@ public static class LdapErrorMapping
     private const uint ERROR_PASSWORD_RESTRICTION   = 0x0000052D;
     private const uint ERROR_ACCOUNT_DISABLED       = 0x00000533;
     private const uint ERROR_LOGON_TYPE_NOT_GRANTED = 0x00000534;
+    private const uint ERROR_PASSWORD_EXPIRED       = 0x00000532;
     private const uint ERROR_PASSWORD_MUST_CHANGE   = 0x00000773;
     private const uint ERROR_ACCOUNT_LOCKED_OUT     = 0x00000775;
 
@@ -50,6 +51,15 @@ public static class LdapErrorMapping
             _  => ApiErrorCode.Generic,
         };
     }
+
+    /// <summary>
+    /// True when a user bind failed although the password was correct: AD rejects the bind of an
+    /// account whose password has expired (<c>data 532</c>) or must change at next logon
+    /// (<c>data 773</c>), but only after it has checked the password. A wrong password gives
+    /// <c>data 52e</c>, so these 2 codes prove the password. Such a user may still change it.
+    /// </summary>
+    public static bool IsCorrectPasswordBindRejection(string? serverErrorMessage) =>
+        ExtractExtendedError(serverErrorMessage) is ERROR_PASSWORD_EXPIRED or ERROR_PASSWORD_MUST_CHANGE;
 
     /// <summary>
     /// Parses the Win32 DWORD from an AD <see cref="DirectoryResponse.ErrorMessage"/> string of the

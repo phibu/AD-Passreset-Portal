@@ -78,6 +78,19 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
 
             _logger.LogInformation("PerformPasswordChange for user {Username}", username);
 
+            var identity = userPrincipal.UserPrincipalName ?? userPrincipal.SamAccountName
+                ?? throw new InvalidOperationException($"User has neither UserPrincipalName nor SamAccountName (input: {username})");
+
+            // Verify the current password BEFORE any account-state check. The group, flag and
+            // minimum-age codes (ChangeNotPermitted, PasswordTooRecentlyChanged) are not redacted,
+            // so they must reach only a caller who knows the password; otherwise they would show
+            // that the account exists. A wrong password counts toward the portal lockout.
+            if (!ValidateUserCredentials(identity, currentPassword, principalContext))
+            {
+                _logger.LogWarning("Invalid current password for user {Username}", username);
+                return new ApiErrorItem(ApiErrorCode.InvalidCredentials);
+            }
+
             var groupItem = ValidateGroups(userPrincipal);
             if (groupItem != null)
                 return groupItem;
@@ -97,15 +110,6 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
 
             // Capture must-change-at-next-logon state BEFORE the password change
             var mustChangeFlag = IsMustChangePasswordFlagSet(userPrincipal);
-
-            var identity = userPrincipal.UserPrincipalName ?? userPrincipal.SamAccountName
-                ?? throw new InvalidOperationException($"User has neither UserPrincipalName nor SamAccountName (input: {username})");
-
-            if (!ValidateUserCredentials(identity, currentPassword, principalContext))
-            {
-                _logger.LogWarning("Invalid current password for user {Username}", username);
-                return new ApiErrorItem(ApiErrorCode.InvalidCredentials);
-            }
 
             // STAB-004: defense-in-depth pre-check. Existing COMException catch at the bind
             // boundary remains the floor (D-05). This is the fast path (D-04).

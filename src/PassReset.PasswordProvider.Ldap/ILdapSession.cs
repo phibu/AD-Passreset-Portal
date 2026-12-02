@@ -41,4 +41,13 @@ public interface ILdapSession : IDisposable
     /// user's current password without a destructive modify.
     /// </summary>
     bool TryBindAsUser(string userDn, string password);
+
+    /// <summary>
+    /// Verifies the user's current password before a Password Change, with an authenticating
+    /// bind on a fresh connection (does not disturb the service-account connection). Returns
+    /// true when the password is correct, including when AD refuses the bind only because the
+    /// password has expired or must change at next logon: those users must still be able to
+    /// change it. Returns false on a wrong password or any other bind failure.
+    /// </summary>
+    bool VerifyUserPassword(string userDn, string password);
 }

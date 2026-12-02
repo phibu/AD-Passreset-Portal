@@ -44,6 +44,15 @@ public sealed class FakeLdapSession : ILdapSession
 
     public int TryBindAsUserCallCount { get; private set; }
 
+    /// <summary>Configurable result for <see cref="VerifyUserPassword"/> (the pre-change password check). Defaults to verified.</summary>
+    public bool UserPasswordVerified { get; set; } = true;
+
+    /// <summary>Optional per-call responder for <see cref="VerifyUserPassword"/>; overrides <see cref="UserPasswordVerified"/>.</summary>
+    public Func<string, string, bool>? VerifyUserPasswordResponder { get; set; }
+
+    /// <summary>The most recent (userDn, password) passed to <see cref="VerifyUserPassword"/>.</summary>
+    public (string UserDn, string Password)? LastPasswordVerify { get; private set; }
+
     /// <summary>The most recent (userDn, password) passed to <see cref="TryBindAsUser"/>.</summary>
     public (string UserDn, string Password)? LastUserBind { get; private set; }
 
@@ -51,6 +60,12 @@ public sealed class FakeLdapSession : ILdapSession
     {
         BindCallCount++;
         if (BindThrows is not null) throw BindThrows;
+    }
+
+    public bool VerifyUserPassword(string userDn, string password)
+    {
+        LastPasswordVerify = (userDn, password);
+        return VerifyUserPasswordResponder?.Invoke(userDn, password) ?? UserPasswordVerified;
     }
 
     public bool TryBindAsUser(string userDn, string password)

@@ -83,12 +83,7 @@ public sealed class LdapSession : ILdapSession
 
     public bool TryBindAsUser(string userDn, string password)
     {
-        using var userConn = new LdapConnection(new LdapDirectoryIdentifier(_hostname, _port));
-        userConn.SessionOptions.ProtocolVersion = 3;
-        userConn.SessionOptions.SecureSocketLayer = _useLdaps;
-        userConn.AuthType = AuthType.Basic;
-        if (_useLdaps && _trustedThumbprints.Count > 0)
-            userConn.SessionOptions.VerifyServerCertificate = VerifyServerCertificate;
+        using var userConn = CreateUserConnection();
         try
         {
             userConn.Bind(new NetworkCredential(userDn, password));
@@ -99,6 +94,38 @@ public sealed class LdapSession : ILdapSession
             _logger.LogInformation(ex, "User bind failed for status check (expected on bad credentials)");
             return false;
         }
+    }
+
+    public bool VerifyUserPassword(string userDn, string password)
+    {
+        using var userConn = CreateUserConnection();
+        try
+        {
+            userConn.Bind(new NetworkCredential(userDn, password));
+            return true;
+        }
+        catch (LdapException ex) when (LdapErrorMapping.IsCorrectPasswordBindRejection(ex.ServerErrorMessage))
+        {
+            // Correct password, but expired or must change at next logon: the change may proceed.
+            return true;
+        }
+        catch (LdapException ex)
+        {
+            _logger.LogInformation(ex, "User bind failed before password change (expected on bad credentials)");
+            return false;
+        }
+    }
+
+    /// <summary>A fresh connection for a user bind, with the same transport settings as the service connection.</summary>
+    private LdapConnection CreateUserConnection()
+    {
+        var userConn = new LdapConnection(new LdapDirectoryIdentifier(_hostname, _port));
+        userConn.SessionOptions.ProtocolVersion = 3;
+        userConn.SessionOptions.SecureSocketLayer = _useLdaps;
+        userConn.AuthType = AuthType.Basic;
+        if (_useLdaps && _trustedThumbprints.Count > 0)
+            userConn.SessionOptions.VerifyServerCertificate = VerifyServerCertificate;
+        return userConn;
     }
 
     private bool VerifyServerCertificate(LdapConnection connection, X509Certificate certificate)

@@ -15,6 +15,7 @@ public class LdapSessionUserBindTests
             return _bindResult;
         }
         // Minimal stubs for the rest of the interface — throw if unexpectedly called.
+        public bool VerifyUserPassword(string userDn, string password) => throw new NotSupportedException();
         public void Bind() => throw new NotSupportedException();
         public System.DirectoryServices.Protocols.SearchResponse Search(System.DirectoryServices.Protocols.SearchRequest r) => throw new NotSupportedException();
         public System.DirectoryServices.Protocols.ModifyResponse Modify(System.DirectoryServices.Protocols.ModifyRequest r) => throw new NotSupportedException();
