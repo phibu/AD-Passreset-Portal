@@ -17,6 +17,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 - **Linux CI job** (`build-linux`, `ubuntu-latest`): builds `src/PassReset.CrossPlatform.slnf`, runs the cross-platform tests, and smoke-starts the host with `ProviderMode=Auto` to prove it wires the LDAP adapter. *(ci)*
 
+### Security
+
+- **Cleared the high/critical advisories that failed the STAB-020 audit gate.** Frontend: refreshed `package-lock.json` (`npm audit fix`) and bumped `vitest` / `@vitest/coverage-v8` to `^4.1.12`; `npm audit` now reports 0 vulnerabilities (was 1 critical, 9 high, 11 moderate, including `cross-spawn`, `vite`, `undici`, `postcss`). Backend: bumped `MailKit` 4.17.0 → 4.18.2, which pulls `System.Security.Cryptography.Pkcs` 10.0.13 instead of the vulnerable 10.0.0 (GHSA-846f-f764-76mx, GHSA-2fmv-rv2c-59x7). *(deps)*
+
 ---
 
 ## [2.1.0] — 2026-06-22
