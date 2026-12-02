@@ -95,33 +95,25 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
                 return new ApiErrorItem(ApiErrorCode.InvalidCredentials);
             }
 
-            // Account rules (Change Eligibility): this adapter supplies the facts, the evaluator decides.
-            // The evaluator runs the group read only when a group rule is configured.
-            var accountItem = _accountEligibility.Evaluate(
-                AccountFacts.ReadGroupsOnDemand(username, () => ReadGroupNames(userPrincipal)));
-            if (accountItem != null)
-                return accountItem;
-
             if (userPrincipal.UserCannotChangePassword)
             {
                 _logger.LogWarning("User principal {Username} cannot change password (UserCannotChangePassword flag)", username);
                 return new ApiErrorItem(ApiErrorCode.ChangeNotPermitted);
             }
 
-            // Enforce minimum password age — users with must-change flag (LastPasswordSet == null) are exempt
-            if (userPrincipal.LastPasswordSet != null)
-            {
-                var ageItem = CheckMinimumPasswordAge(userPrincipal);
-                if (ageItem != null) return ageItem;
-            }
+            // Account rules (Change Eligibility): this adapter supplies the facts, the evaluator decides.
+            // The evaluator runs the group and minPwdAge reads only when a rule needs them. AD still
+            // enforces minPwdAge on the write; ClassifyChangePasswordHResult maps that rejection.
+            var accountItem = _accountEligibility.Evaluate(
+                AccountFacts.ReadGroupsOnDemand(username, () => ReadGroupNames(userPrincipal))
+                    .ReadPasswordAgeOnDemand(
+                        () => ReadPasswordLastSet(userPrincipal),
+                        ReadMinimumPasswordAge));
+            if (accountItem != null)
+                return accountItem;
 
             // Capture must-change-at-next-logon state BEFORE the password change
             var mustChangeFlag = IsMustChangePasswordFlagSet(userPrincipal);
-
-            // STAB-004: defense-in-depth pre-check. Existing COMException catch at the bind
-            // boundary remains the floor (D-05). This is the fast path (D-04).
-            var preCheck = PreCheckMinPwdAge(username);
-            if (preCheck != null) return preCheck;
 
             // ─ Step: change-password-internal ────────────────────────────────────
             using (_logger.BeginScope(new { Step = "change-password-internal" }))
@@ -439,31 +431,12 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
         }
     }
 
-    private ApiErrorItem? CheckMinimumPasswordAge(UserPrincipal userPrincipal)
-    {
-        if (!_options.EnforceMinimumPasswordAge)
-            return null;
-
-        var minAge = AcquireDomainMinPasswordAge();
-        if (minAge == TimeSpan.Zero)
-            return null; // No minimum age policy configured
-
-        var lastSet = userPrincipal.LastPasswordSet;
-        if (lastSet == null)
-            return null; // Must-change flag set — exempt from age check
-
-        var elapsed = DateTime.UtcNow - lastSet.Value.ToUniversalTime();
-        if (elapsed >= minAge)
-            return null;
-
-        var hoursRemaining = (int)Math.Ceiling((minAge - elapsed).TotalHours);
-        _logger.LogWarning(
-            "User {User} must wait {Hours} more hour(s) before changing password (minPwdAge)",
-            userPrincipal.SamAccountName, hoursRemaining);
-
-        return new ApiErrorItem(ApiErrorCode.PasswordTooYoung,
-            $"Password cannot be changed for another {hoursRemaining} hour(s)");
-    }
+    /// <summary>
+    /// The user's <c>pwdLastSet</c> for the minimum-age rule, or <c>null</c> when the
+    /// must-change-at-next-logon flag is set.
+    /// </summary>
+    private static DateTimeOffset? ReadPasswordLastSet(UserPrincipal userPrincipal) =>
+        userPrincipal.LastPasswordSet is { } lastSet ? new DateTimeOffset(lastSet.ToUniversalTime()) : null;
 
     private static bool IsMustChangePasswordFlagSet(UserPrincipal userPrincipal) =>
         userPrincipal.LastPasswordSet == null;
@@ -702,81 +675,24 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
             authType);
     }
 
-    private TimeSpan AcquireDomainMinPasswordAge()
-    {
-        using var entry  = AcquireDomainEntry();
-        var rawValue = entry.Properties["minPwdAge"].Value;
-
-        // minPwdAge is stored as a negative 100-nanosecond interval; 0 means no minimum age
-        if (rawValue is long ticks && ticks != 0)
-            return TimeSpan.FromTicks(Math.Abs(ticks));
-
-        return TimeSpan.Zero;
-    }
-
     /// <summary>
-    /// STAB-004 pre-check. Returns non-null when the user's pwdLastSet is newer than the
-    /// domain minPwdAge. Matches the existing service-account-with-fallback pattern
-    /// (D-06) by calling AcquirePrincipalContext(). Never throws — returns null on any
-    /// unreadable state so the existing COMException catch remains the
-    /// defense-in-depth floor (D-05).
+    /// Reads the domain <c>minPwdAge</c> for the minimum-age rule. Returns <see cref="TimeSpan.Zero"/>
+    /// when no minimum age is set or the read fails; AD still enforces it on the write.
     /// </summary>
-    private ApiErrorItem? PreCheckMinPwdAge(string username)
+    private TimeSpan ReadMinimumPasswordAge()
     {
         try
         {
-            var minAge = AcquireDomainMinPasswordAge();
-            if (minAge <= TimeSpan.Zero) return null;
+            using var entry = AcquireDomainEntry();
+            var rawValue = entry.Properties["minPwdAge"].Value;
 
-            using var ctx = AcquirePrincipalContext();
-            // WR-03: reuse the FindUser fallback chain so the pre-check resolves
-            // the same user identities the main PerformPasswordChangeAsync path
-            // does (sam / UPN / mail per AllowedUsernameAttributes, plus
-            // DOMAIN\user and user@domain input forms).
-            using var user = FindUser(ctx, username);
-            if (user == null) return null;
-
-            var lastSet = user.LastPasswordSet;
-            if (lastSet == null) return null; // must-change-at-next-logon — exempt
-
-            var result = EvaluateMinPwdAge(lastSet.Value, minAge, DateTime.UtcNow);
-            if (result != null)
-            {
-                _logger.LogWarning(
-                    "STAB-004 pre-check blocked consecutive change for {User}: lastSet={LastSet} minAge={MinAge}",
-                    username, lastSet.Value.ToUniversalTime(), minAge);
-            }
-            return result;
+            // minPwdAge is stored as a negative 100-nanosecond interval; 0 means no minimum age
+            return rawValue is long ticks ? TimeSpan.FromTicks(Math.Abs(ticks)) : TimeSpan.Zero;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex,
-                "STAB-004 pre-check failed for {User}; falling through to bind and catch path",
-                username);
-            return null;
+            _logger.LogWarning(ex, "minPwdAge lookup failed; the directory enforces it on the write");
+            return TimeSpan.Zero;
         }
-    }
-
-    /// <summary>
-    /// Pure logic extracted for unit testing. Evaluates whether <paramref name="lastSet"/>
-    /// violates <paramref name="minAge"/> relative to <paramref name="now"/>.
-    /// Returns null when the age requirement is satisfied.
-    /// </summary>
-    internal static ApiErrorItem? EvaluateMinPwdAge(DateTime lastSet, TimeSpan minAge, DateTime now)
-    {
-        var elapsed = now - lastSet.ToUniversalTime();
-        if (elapsed >= minAge) return null;
-
-        var remaining = minAge - elapsed;
-        int remainingMinutes = Math.Max(1, (int)Math.Ceiling(remaining.TotalMinutes));
-        int policyMinutes    = Math.Max(1, (int)Math.Ceiling(minAge.TotalMinutes));
-        int elapsedMinutes   = Math.Max(0, (int)Math.Floor(elapsed.TotalMinutes));
-
-        var message =
-            $"Password was changed {elapsedMinutes} minute(s) ago; " +
-            $"AD policy requires {policyMinutes} minute(s) between changes " +
-            $"({remainingMinutes} minute(s) remaining).";
-
-        return new ApiErrorItem(ApiErrorCode.PasswordTooRecentlyChanged, message);
     }
 }

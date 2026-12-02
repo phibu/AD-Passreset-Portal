@@ -16,7 +16,6 @@ namespace PassReset.Tests.Contracts;
 /// them in the contract (AD group membership synthesis, disabled-account flags, pwdLastSet
 /// arithmetic) outweighs the parity value:
 ///   AllowedGroup miss -> ChangeNotPermitted       (see AccountEligibilityTests: the rules are provider-neutral)
-///   PreCheckMinPwdAge -> PasswordTooRecentlyChanged (see LdapPasswordChangeProviderTests)
 ///   Disabled account -> ChangeNotPermitted        (provider-specific)
 ///   Portal lockout   -> PortalLockout             (LockoutPasswordChangeProvider decorator)
 /// </remarks>
@@ -45,6 +44,17 @@ public abstract class IPasswordChangerContract
     /// Builds a fresh provider configured with <paramref name="group"/> in <c>RestrictedAdGroups</c>.
     /// </summary>
     protected abstract IPasswordChanger CreateProviderRestricting(string group);
+
+    /// <summary>
+    /// Builds a fresh provider with <c>EnforceMinimumPasswordAge</c> on and a domain minimum
+    /// password age of one day.
+    /// </summary>
+    protected abstract IPasswordChanger CreateProviderEnforcingMinimumAge();
+
+    /// <summary>
+    /// Like <see cref="SeedUser"/>, and the user last changed the password one hour ago.
+    /// </summary>
+    protected abstract TestUser SeedUserChangedRecently(string username, string currentPassword);
 
     /// <summary>
     /// Reconstructs <see cref="Sut"/> so that <paramref name="term"/> is in the
@@ -181,5 +191,27 @@ public abstract class IPasswordChangerContract
         var result = await provider.PerformPasswordChangeAsync(user.Username, user.Password, "NewPass1!");
 
         Assert.Equal(ApiErrorCode.ChangeNotPermitted, result?.ErrorCode);
+    }
+
+    [Fact]
+    public virtual async Task WrongPassword_ChangedTooRecently_ReturnsInvalidCredentials()
+    {
+        var provider = CreateProviderEnforcingMinimumAge();
+        var user = SeedUserChangedRecently("alice", "CorrectPass1!");
+
+        var result = await provider.PerformPasswordChangeAsync(user.Username, "WrongPass1!", "NewPass1!");
+
+        Assert.Equal(ApiErrorCode.InvalidCredentials, result?.ErrorCode);
+    }
+
+    [Fact]
+    public virtual async Task CorrectPassword_ChangedTooRecently_ReturnsPasswordTooRecentlyChanged()
+    {
+        var provider = CreateProviderEnforcingMinimumAge();
+        var user = SeedUserChangedRecently("alice", "CorrectPass1!");
+
+        var result = await provider.PerformPasswordChangeAsync(user.Username, user.Password, "NewPass1!");
+
+        Assert.Equal(ApiErrorCode.PasswordTooRecentlyChanged, result?.ErrorCode);
     }
 }

@@ -4,27 +4,40 @@ using Microsoft.Extensions.Options;
 namespace PassReset.Common.ChangeEligibility;
 
 /// <summary>
-/// The one implementation of the group allow/deny rules for every Provider Mode.
+/// The one implementation of the account rules for every Provider Mode: group allow/deny,
+/// then the minimum password age.
 /// </summary>
 public sealed class AccountEligibility : IAccountEligibility
 {
     private readonly IOptions<PasswordChangeOptions> _options;
     private readonly ILogger<AccountEligibility> _log;
+    private readonly TimeProvider _time;
 
     /// <summary>Creates the evaluator.</summary>
-    /// <param name="options">Supplies the group lists and <see cref="PasswordChangeOptions.AllowOnGroupCheckFailure"/>.</param>
+    /// <param name="options">
+    /// Supplies the group lists, <see cref="PasswordChangeOptions.AllowOnGroupCheckFailure"/> and
+    /// <see cref="PasswordChangeOptions.EnforceMinimumPasswordAge"/>.
+    /// </param>
     /// <param name="log">Logger. Rejections log the username and the reason.</param>
-    public AccountEligibility(IOptions<PasswordChangeOptions> options, ILogger<AccountEligibility> log)
+    /// <param name="timeProvider">Clock for the minimum-age rule. Defaults to <see cref="TimeProvider.System"/>.</param>
+    public AccountEligibility(
+        IOptions<PasswordChangeOptions> options,
+        ILogger<AccountEligibility> log,
+        TimeProvider? timeProvider = null)
     {
         _options = options;
         _log = log;
+        _time = timeProvider ?? TimeProvider.System;
     }
 
     private bool HasGroupRule =>
         _options.Value.RestrictedAdGroups is { Count: > 0 } || _options.Value.AllowedAdGroups is { Count: > 0 };
 
     /// <inheritdoc />
-    public ApiErrorItem? Evaluate(AccountFacts facts)
+    public ApiErrorItem? Evaluate(AccountFacts facts) =>
+        EvaluateGroups(facts) ?? EvaluateMinimumPasswordAge(facts);
+
+    private ApiErrorItem? EvaluateGroups(AccountFacts facts)
     {
         // No group rule: never read the groups (saves the directory round-trip).
         if (!HasGroupRule)
@@ -58,6 +71,39 @@ public sealed class AccountEligibility : IAccountEligibility
         }
 
         return null;
+    }
+
+    private ApiErrorItem? EvaluateMinimumPasswordAge(AccountFacts facts)
+    {
+        // Rule off: never read the age facts (saves the directory round-trips).
+        if (!_options.Value.EnforceMinimumPasswordAge)
+            return null;
+
+        var minAge = facts.MinimumPasswordAge;
+        if (minAge <= TimeSpan.Zero)
+            return null;
+
+        // No pwdLastSet: the must-change flag is set, so the user must be able to change now.
+        if (facts.PasswordLastSet is not { } lastSet)
+            return null;
+
+        var elapsed = _time.GetUtcNow() - lastSet;
+        if (elapsed >= minAge)
+            return null;
+
+        var remaining = minAge - elapsed;
+        var remainingMinutes = Math.Max(1, (int)Math.Ceiling(remaining.TotalMinutes));
+        var policyMinutes = Math.Max(1, (int)Math.Ceiling(minAge.TotalMinutes));
+        var elapsedMinutes = Math.Max(0, (int)Math.Floor(elapsed.TotalMinutes));
+
+        _log.LogWarning(
+            "Change denied: user {Username} changed the password {Elapsed} ago; minimum password age is {MinAge}",
+            facts.Username, elapsed, minAge);
+
+        return new ApiErrorItem(ApiErrorCode.PasswordTooRecentlyChanged,
+            $"Password was changed {elapsedMinutes} minute(s) ago; " +
+            $"AD policy requires {policyMinutes} minute(s) between changes " +
+            $"({remainingMinutes} minute(s) remaining).");
     }
 
     private static ApiErrorItem NotPermitted() =>

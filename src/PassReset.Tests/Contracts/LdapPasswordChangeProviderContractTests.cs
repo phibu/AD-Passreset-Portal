@@ -35,7 +35,15 @@ public sealed class LdapPasswordChangeProviderContractTests : IPasswordChangerCo
 
     protected override IPasswordChanger CreateProviderRestricting(string group) => Build(group);
 
-    private IPasswordChanger Build(string? restrictedGroup)
+    protected override IPasswordChanger CreateProviderEnforcingMinimumAge()
+    {
+        // AD stores minPwdAge as a negative 100-ns interval.
+        _fake.RootDse = MakeEntry(string.Empty,
+            (LdapAttributeNames.MinPwdAge, (-TimeSpan.FromDays(1).Ticks).ToString()));
+        return Build(restrictedGroup: null, enforceMinimumAge: true);
+    }
+
+    private IPasswordChanger Build(string? restrictedGroup, bool enforceMinimumAge = false)
     {
         // Fallback for any search filter not explicitly seeded — mirrors a real AD
         // returning zero entries for an unknown user, instead of the fake's default
@@ -46,7 +54,7 @@ public sealed class LdapPasswordChangeProviderContractTests : IPasswordChangerCo
         var opts = new PasswordChangeOptions
         {
             AllowedUsernameAttributes = new[] { "samaccountname", "userprincipalname", "mail" },
-            EnforceMinimumPasswordAge = false,  // skip PreCheckMinPwdAge in the contract suite
+            EnforceMinimumPasswordAge = enforceMinimumAge,
             BaseDn = BaseDn,
             ServiceAccountDn = "CN=svc," + BaseDn,
             ServiceAccountPassword = "svcpw",
@@ -64,14 +72,23 @@ public sealed class LdapPasswordChangeProviderContractTests : IPasswordChangerCo
     protected override TestUser SeedUser(string username, string currentPassword) =>
         SeedUserInGroups(username, currentPassword);
 
-    protected override TestUser SeedUserInGroups(string username, string currentPassword, params string[] groups)
+    protected override TestUser SeedUserInGroups(string username, string currentPassword, params string[] groups) =>
+        Seed(username, currentPassword, passwordLastSet: null, groups);
+
+    protected override TestUser SeedUserChangedRecently(string username, string currentPassword) =>
+        Seed(username, currentPassword, DateTime.UtcNow.AddHours(-1));
+
+    private TestUser Seed(string username, string currentPassword, DateTime? passwordLastSet, params string[] groups)
     {
         var dn = $"CN={username},OU=Users,{BaseDn}";
         var entry = MakeEntry(dn);
 
-        // The memberOf read is a Base-scope search on the user DN with filter (objectClass=user).
-        _fake.OnSearch("(objectClass=user)", MakeResponse(MakeEntry(dn,
-            groups.Select(g => (LdapAttributeNames.MemberOf, $"CN={g},CN=Users,{BaseDn}")).ToArray())));
+        // The memberOf and pwdLastSet reads are Base-scope searches on the user DN with
+        // filter (objectClass=user).
+        var accountAttrs = groups.Select(g => (LdapAttributeNames.MemberOf, $"CN={g},CN=Users,{BaseDn}")).ToList();
+        if (passwordLastSet is { } lastSet)
+            accountAttrs.Add((LdapAttributeNames.PwdLastSet, lastSet.ToFileTimeUtc().ToString()));
+        _fake.OnSearch("(objectClass=user)", MakeResponse(MakeEntry(dn, accountAttrs.ToArray())));
 
         // Register search rules to resolve the user DN. The provider iterates
         // AllowedUsernameAttributes in order: sAMAccountName → userPrincipalName → mail.

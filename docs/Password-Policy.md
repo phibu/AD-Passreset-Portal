@@ -107,7 +107,11 @@ future enhancement.
 ## Server-side enforcement note
 
 Minimum password age is **also enforced server-side** before the change is
-attempted (`PreCheckMinPwdAge` in the Windows provider). The displayed minimum-age
+attempted, in both Provider Modes: the account rules of Change Eligibility
+(`AccountEligibility` in `PassReset.Common.ChangeEligibility`) compare the user's
+`pwdLastSet` with the domain `minPwdAge` after the current password is verified,
+and return `PasswordTooRecentlyChanged`. AD also rejects a too-soon change on the
+write itself. The displayed minimum-age
 rule is a courtesy warning: it tells users in advance, rather than letting them
 submit a too-soon change that AD would reject anyway.
 
