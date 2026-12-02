@@ -64,8 +64,8 @@ AD-Passreset-Portal is a .NET 10‑based Active Directory password‑change port
 | Platform | Status | Provider | Setup guide |
 |---|---|---|---|
 | Windows Server 2019 / 2022 / 2025 (IIS) | Supported | Windows (default) | [`docs/IIS-Setup.md`](docs/IIS-Setup.md) + [`docs/AD-ServiceAccount-Setup.md`](docs/AD-ServiceAccount-Setup.md) |
-| Linux (any `net10.0` host) | Supported (v2.0+) | LDAP | [`docs/AD-ServiceAccount-LDAP-Setup.md`](docs/AD-ServiceAccount-LDAP-Setup.md) |
-| macOS / Docker | Supported (v2.0+) | LDAP | [`docs/AD-ServiceAccount-LDAP-Setup.md`](docs/AD-ServiceAccount-LDAP-Setup.md) |
+| Linux (any `net10.0` host) / Docker | Supported (v2.0+) | LDAP | [`docs/Deployment.md#docker`](docs/Deployment.md#docker) + [`docs/AD-ServiceAccount-LDAP-Setup.md`](docs/AD-ServiceAccount-LDAP-Setup.md) |
+| macOS | Supported (v2.0+) | LDAP | [`docs/AD-ServiceAccount-LDAP-Setup.md`](docs/AD-ServiceAccount-LDAP-Setup.md) |
 
 Existing Windows deployments upgrade to v2.0 with no config changes — `PasswordChangeOptions.ProviderMode` defaults to `Auto`, which selects the Windows provider on Windows.
 
@@ -128,8 +128,9 @@ Full configuration reference: [`docs/appsettings-Production.md`](docs/appsetting
 
 ```
 src/
-  PassReset.Common/           — shared interfaces and error types
-  PassReset.PasswordProvider/ — Active Directory integration (Windows-only)
+  PassReset.Common/                — shared interfaces, error types and cross-platform services
+  PassReset.PasswordProvider/      — Windows directory adapter (Windows-only)
+  PassReset.PasswordProvider.Ldap/ — LDAP directory adapter (cross-platform)
   PassReset.Web/              — ASP.NET Core app + React frontend
 deploy/
   Publish-PassReset.ps1       — builds and packages a release zip

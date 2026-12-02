@@ -10,6 +10,10 @@ import { ApiErrorCode } from '../types/settings';
 export function errorMessage(code: number, alerts: ClientSettings['alerts']): string {
   const a = alerts ?? {};
   switch (code) {
+    // Production Error Redaction collapses InvalidCredentials/UserNotFound to Generic, so
+    // this wording must not reveal whether the username exists.
+    case ApiErrorCode.Generic:
+      return 'Your password could not be changed. Check your username and current password, and that the new password meets the policy.';
     case ApiErrorCode.FieldRequired:       return a.errorFieldRequired        ?? 'This field is required.';
     case ApiErrorCode.FieldMismatch:       return a.errorFieldMismatch        ?? 'Passwords do not match.';
     case ApiErrorCode.UserNotFound:        return a.errorInvalidUser          ?? 'User account not found.';
@@ -21,7 +25,8 @@ export function errorMessage(code: number, alerts: ClientSettings['alerts']): st
     case ApiErrorCode.ComplexPassword:     return a.errorComplexPassword      ?? 'Password does not meet complexity requirements.';
     case ApiErrorCode.MinimumScore:        return a.errorScorePassword        ?? 'Password is not strong enough.';
     case ApiErrorCode.MinimumDistance:     return a.errorDistancePassword     ?? 'New password is too similar to the current password.';
-    case ApiErrorCode.PwnedPassword:       return a.errorPwnedPassword        ?? 'This password is publicly known. Please choose another.';
+    case ApiErrorCode.PwnedPassword:
+    case ApiErrorCode.LocallyKnownPwned:   return a.errorPwnedPassword        ?? 'This password is publicly known. Please choose another.';
     case ApiErrorCode.PasswordTooYoung:    return a.errorPasswordTooYoung     ?? 'Password was changed too recently.';
     case ApiErrorCode.AccountDisabled:     return 'Your account is disabled. Contact IT Support.';
     case ApiErrorCode.RateLimitExceeded:        return a.errorRateLimitExceeded         ?? 'Too many attempts. Please wait and try again.';
@@ -30,6 +35,7 @@ export function errorMessage(code: number, alerts: ClientSettings['alerts']): st
     // ApproachingLockout uses the configured warning string as both the general error and warning banner.
     case ApiErrorCode.ApproachingLockout:       return a.errorApproachingLockout       ?? 'Incorrect password. One more failed attempt will temporarily lock your portal access.';
     case ApiErrorCode.PasswordTooRecentlyChanged: return a.errorPasswordTooRecentlyChanged ?? 'Your password was changed too recently. Please wait before trying again.';
+    case ApiErrorCode.BannedWord:               return 'The new password contains a word that is not allowed. Please choose another.';
     default:                                    return 'An unexpected error occurred. Please contact IT Support.';
   }
 }

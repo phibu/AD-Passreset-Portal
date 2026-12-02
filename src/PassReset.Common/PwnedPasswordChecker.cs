@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 
-namespace PassReset.PasswordProvider;
+namespace PassReset.Common;
 
 /// <summary>
 /// Checks a password against the HaveIBeenPwned k-anonymity API.
@@ -28,9 +28,9 @@ public sealed class PwnedPasswordChecker : IPwnedPasswordChecker
     /// <param name="http">The HTTP client used to call the HIBP k-anonymity API.</param>
     /// <param name="logger">Optional logger for diagnostic output.</param>
     /// <param name="disabled">
-    /// When <see langword="true"/>, <see cref="IsPwnedPasswordAsync"/> short-circuits to
-    /// <see langword="null"/> (not-pwned) without making any HTTP request.
-    /// Use this when a local HIBP corpus is authoritative (e.g., air-gapped networks).
+    /// When <see langword="true"/>, no HTTP request is ever made: <see cref="IsPwnedPasswordAsync"/>
+    /// short-circuits to <see langword="false"/> (not pwned) and <see cref="FetchRangeAsync"/> reports
+    /// no result (<c>Unavailable: true</c>).
     /// </param>
     public PwnedPasswordChecker(HttpClient http, ILogger<PwnedPasswordChecker>? logger = null, bool disabled = false)
     {
@@ -47,6 +47,10 @@ public sealed class PwnedPasswordChecker : IPwnedPasswordChecker
     /// </summary>
     public async Task<(string RangeBody, bool Unavailable)> FetchRangeAsync(string sha1Prefix5, CancellationToken ct = default)
     {
+        // Disabled by configuration: no outbound call and no remote result.
+        if (_disabled)
+            return (string.Empty, true);
+
         if (string.IsNullOrEmpty(sha1Prefix5) || !Sha1PrefixRegex.IsMatch(sha1Prefix5))
             return (string.Empty, true);
 
@@ -82,7 +86,7 @@ public sealed class PwnedPasswordChecker : IPwnedPasswordChecker
     {
         if (_disabled)
         {
-            // Disabled by configuration (local HIBP corpus is authoritative).
+            // Disabled by configuration (switched off, or a local HIBP corpus is authoritative).
             // Treat as "not pwned" (false) — NOT ambiguous (null) — so callers that
             // fail-closed on null still allow the change.
             return false;

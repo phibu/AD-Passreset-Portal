@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace PassReset.Tests.Windows.Fakes;
+namespace PassReset.Tests.Fakes;
 
 /// <summary>
 /// Deterministic <see cref="HttpMessageHandler"/> used to drive <see cref="HttpClient"/>

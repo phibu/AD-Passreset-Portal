@@ -1,0 +1,44 @@
+# PassReset on a Linux Docker host. See docs/Deployment.md#docker.
+#
+#   cp passreset.env.example passreset.env          # fill in your directory settings
+#   mkdir -p secrets && chmod 700 secrets
+#   printf '%s' 'the-service-account-password' > secrets/ldap_service_account_password
+#   docker compose up -d --build
+#
+# The portal listens on 127.0.0.1:8080 (plain HTTP). Put a reverse proxy on the same
+# host in front of it to terminate TLS; do not publish 8080 on a public interface.
+
+name: passreset
+
+services:
+  passreset:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: passreset:local
+    restart: unless-stopped
+    env_file:
+      - passreset.env
+    secrets:
+      - source: ldap_service_account_password
+        target: PasswordChangeOptions__ServiceAccountPassword
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - keys:/var/lib/passreset/keys
+      - brand:/var/lib/passreset/brand
+
+secrets:
+  ldap_service_account_password:
+    file: ./secrets/ldap_service_account_password
+
+volumes:
+  keys:
+  brand:

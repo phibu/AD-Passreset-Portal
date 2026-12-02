@@ -8,6 +8,29 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Web host builds and tests on Linux.** The portal lockout decorator, AD password-policy cache, HaveIBeenPwned checker and `PasswordChangeOptions` validator moved from the Windows-only `PassReset.PasswordProvider` into the cross-platform `PassReset.Common` (namespace `PassReset.Common`). `PassReset.PasswordProvider` now holds only the Windows directory adapter and its Windows-specific helpers. No behaviour change on Windows. *(common, provider, web)*
+- **Startup log names the directory adapter.** The `PassReset starting` line now includes `DirectoryAdapter: …` (for example `LdapPasswordChangeProvider`). *(web)*
+
+### Added
+
+- **Switch off the online pwned-password check** with `PasswordChangeOptions.PwnedCheckEnabled` (default `true`). When `false`, or when `LocalPolicy.LocalPwnedPasswordsPath` is set, the portal makes no calls to the HaveIBeenPwned range API: no submit-time check, the pre-check endpoint answers `404`, and the form hides the breach indicator. The client reads the effective state from `GET /api/password` (`pwnedCheckEnabled`). Previously an offline corpus stopped only the submit-time call; the pre-check endpoint still proxied to HIBP. *(common, web)* (#113)
+- **Configurable password-requirements text** under `ClientSettings.PasswordRequirements` (`MinLength`, `RequiresComplexity`, `HistoryLength`, `MinAgeDays`, `MaxAgeDays`). `{0}` is replaced with the live policy value; unset or empty entries keep the built-in wording, so the panel is unchanged without configuration. Applies on the Change form and the Status view. See [`docs/Password-Policy.md`](docs/Password-Policy.md#custom-wording). *(web)* (#114)
+- **Container image and Compose deployment** (`Dockerfile`, `deploy/docker/`). Multi-stage build (SPA, .NET host for Linux, ASP.NET runtime). Defaults are production-shaped: `Production` environment, `ProviderMode=Ldap`, no debug provider, plain HTTP on 8080 behind a TLS-terminating reverse proxy, forwarded client IPs. Compose runs it non-root with a read-only root filesystem, all capabilities dropped, `no-new-privileges`, a health check on `/api/health`, and named volumes for data-protection keys and branding. New CI job `docker-image` builds the image and checks fail-fast and health. See [`docs/Deployment.md#docker`](docs/Deployment.md#docker). *(deploy, ci)* (#116)
+- **Secret files.** When `PASSRESET_SECRETS_DIR` is set (the image sets `/run/secrets`), each file in it supplies one setting, named like its environment variable (for example `PasswordChangeOptions__ServiceAccountPassword`). Environment variables still win. *(web)* (#116)
+- **Linux CI job** (`build-linux`, `ubuntu-latest`): builds `src/PassReset.CrossPlatform.slnf`, runs the cross-platform tests, and smoke-starts the host with `ProviderMode=Auto` to prove it wires the LDAP adapter. *(ci)*
+
+### Fixed
+
+- **Startup configuration errors are reported.** Settings that fail validation as the host starts now also produce the Event Log entry and the single fatal line `PassReset configuration validation failed at startup: …` naming every failed setting. Before, only failures raised while building the host did. The process still stops with a non-zero exit code. *(web)*
+- **Clear messages for production-redacted and Local Policy errors.** A Password Change that Error Redaction collapses to `Generic` now shows *check your username, current password and the password policy* instead of "An unexpected error occurred"; the wording still reveals nothing about whether the username exists. `BannedWord` and `LocallyKnownPwned` get their own messages; `LocallyKnownPwned` uses `Alerts.ErrorPwnedPassword` when set. *(web)*
+- **Username helper text is respected.** A configured `UsernameHelpblock` / `UsernameDefaultDomainHelperBlock` now wins over the hint generated from `AllowedUsernameAttributes`; the generated hint is the fallback when the field is empty. The shipped templates leave both fields empty, so the generated hint is the default. Existing installs that still carry the old template text ("Your organisation email address" / "Your organisation username") will now see that text instead of the generated hint: clear the fields to get the hint back. *(web, deploy)*
+
+### Security
+
+- **Cleared the high/critical advisories that failed the STAB-020 audit gate.** Frontend: refreshed `package-lock.json` (`npm audit fix`) and bumped `vitest` / `@vitest/coverage-v8` to `^4.1.12`; `npm audit` now reports 0 vulnerabilities (was 1 critical, 9 high, 11 moderate, including `cross-spawn`, `vite`, `undici`, `postcss`). Backend: bumped `MailKit` 4.17.0 → 4.18.2, which pulls `System.Security.Cryptography.Pkcs` 10.0.13 instead of the vulnerable 10.0.0 (GHSA-846f-f764-76mx, GHSA-2fmv-rv2c-59x7). *(deps)*
+
 ---
 
 ## [2.1.0] — 2026-06-22

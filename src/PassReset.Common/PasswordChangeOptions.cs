@@ -67,6 +67,24 @@ public class PasswordChangeOptions : IAppSettings
     public bool FailOpenOnPwnedCheckUnavailable { get; set; }
 
     /// <summary>
+    /// When false, the portal never calls the online HaveIBeenPwned range API: no submit-time
+    /// check, no pre-check endpoint result, and no breach indicator in the form. For
+    /// privacy-sensitive or air-gapped deployments. Default: true.
+    /// See <see cref="RemotePwnedCheckEnabled"/> for the effective state.
+    /// </summary>
+    public bool PwnedCheckEnabled { get; set; } = true;
+
+    /// <summary>
+    /// The effective state of the online HaveIBeenPwned check, derived from
+    /// <see cref="PwnedCheckEnabled"/>: it is on only when the switch is on <b>and</b> no offline
+    /// corpus (<see cref="LocalPolicyOptions.LocalPwnedPasswordsPath"/>) is configured, because
+    /// an offline corpus is authoritative. Read-only; never bound from configuration.
+    /// </summary>
+    [JsonIgnore]
+    public bool RemotePwnedCheckEnabled =>
+        PwnedCheckEnabled && string.IsNullOrWhiteSpace(LocalPolicy?.LocalPwnedPasswordsPath);
+
+    /// <summary>
     /// When true, allows the password change if both AD group membership checks
     /// (GetGroups and GetAuthorizationGroups) fail.
     /// Default: false (deny on failure — safer).

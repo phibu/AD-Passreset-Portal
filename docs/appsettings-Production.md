@@ -199,6 +199,7 @@ If you change `path`, ensure the app pool identity has `Modify` rights on the pa
   "ClearMustChangePasswordFlag": true,
   "EnforceMinimumPasswordAge": true,
   "FailOpenOnPwnedCheckUnavailable": false,
+  "PwnedCheckEnabled": true,
   "AllowSetPasswordFallback": false,
   "UpdateLastPassword": false,
   "RestrictedAdGroups": [ "Domain Admins", "Enterprise Admins", "Schema Admins", "Administrators" ],
@@ -229,6 +230,7 @@ If you change `path`, ensure the app pool identity has `Modify` rights on the pa
 | `LdapUseSsl` | bool | `true` | Enables LDAPS (LDAP over TLS). Set to `false` only when LDAPS is unavailable. |
 | `LdapUsername` | string | `""` | Service account UPN or SAM for LDAP bind. Used when `UseAutomaticContext` is `false`. |
 | `FailOpenOnPwnedCheckUnavailable` | bool | `false` | When `true`, allows password changes to proceed when the HIBP API is unreachable (breach check is skipped). When `false`, an unreachable API blocks the change. |
+| `PwnedCheckEnabled` | bool | `true` | When `false`, the portal makes no calls to the online HIBP range API: the submit-time check is skipped, `POST /api/password/pwned-check` answers `404`, and the form shows no breach indicator. Use it for privacy-sensitive or air-gapped deployments. The online check is also off whenever `LocalPolicy.LocalPwnedPasswordsPath` is set (the offline corpus is authoritative). The client learns the effective state as `pwnedCheckEnabled` in `GET /api/password`; do not set it under `ClientSettings`. |
 | `AllowSetPasswordFallback` | bool | `false` | When `true`, falls back to the administrative `SetPassword` API on COMException (Windows provider, explicit-credentials mode only). **Warning:** bypasses AD password-history enforcement (min-age is still enforced). See [AD-ServiceAccount-Setup.md → SetPassword fallback](AD-ServiceAccount-Setup.md#setpassword-fallback-allowsetpasswordfallback). |
 | `LdapPassword` | string | `""` | Password for `LdapUsername`. Store securely — consider using environment variable substitution or a secrets manager. |
 | `NotificationEmailStrategy` | string | `"Mail"` | How the recipient email address is resolved for password-changed notifications. See table below. |
@@ -382,7 +384,7 @@ service as immediately `degraded` (legacy behavior).
 
 Controls the UI and frontend behaviour.
 
-> See [Password Policy](Password-Policy.md) for what the `ShowAdPasswordPolicy` panel displays and the provider/FGPP limitations.
+> See [Password Policy](Password-Policy.md) for what the `ShowAdPasswordPolicy` panel displays, how to reword its lines with `PasswordRequirements`, and the provider/FGPP limitations.
 
 ```json
 "ClientSettings": {
@@ -408,8 +410,8 @@ Controls the UI and frontend behaviour.
   "ChangePasswordForm": {
     "HelpText": "If you are having trouble with this tool, please contact IT Support.",
     "UsernameLabel": "Username",
-    "UsernameHelpblock": "Your organisation email address",
-    "UsernameDefaultDomainHelperBlock": "Your organisation username",
+    "UsernameHelpblock": "",
+    "UsernameDefaultDomainHelperBlock": "",
     "CurrentPasswordLabel": "Current Password",
     "CurrentPasswordHelpblock": "",
     "NewPasswordLabel": "New Password",
@@ -480,12 +482,16 @@ Controls the UI and frontend behaviour.
 
 All strings are optional — defaults are built into the React app. Override any key to localise or customise the form.
 
+Username helper text: configured text always wins. When the field for the active mode is empty,
+the form shows a hint generated from `AllowedUsernameAttributes` (for example *Enter your username (e.g. jdoe)*).
+The templates ship these fields empty, so the generated hint is the default.
+
 | Key | Description |
 |-----|-------------|
 | `HelpText` | Paragraph shown above the form. |
 | `UsernameLabel` | Label for the username field. |
-| `UsernameHelpblock` | Helper text shown below the username field when `UseEmail` is `true`. |
-| `UsernameDefaultDomainHelperBlock` | Helper text shown when `samaccountname` is the accepted attribute. |
+| `UsernameHelpblock` | Helper text shown below the username field when `UseEmail` is `true`. Also used when `UseEmail` is `false` and `UsernameDefaultDomainHelperBlock` is empty. Leave empty to show the auto-generated hint. |
+| `UsernameDefaultDomainHelperBlock` | Helper text shown below the username field when `UseEmail` is `false`. Leave empty to show the auto-generated hint. |
 | `CurrentPasswordLabel` | Label for the current-password field. |
 | `NewPasswordLabel` | Label for the new-password field. |
 | `NewPasswordHelpblock` | Helper text below the new-password field. |
@@ -583,6 +589,32 @@ When the built-in password generator writes a generated password to the clipboar
 **Browser permission prompt:** The readback-guard uses `navigator.clipboard.readText()`. Chromium-based browsers permit this silently from an active tab; Firefox and Safari prompt the user the first time. This prompt is expected and intentional — denying it simply means the clear becomes a silent no-op, which is safe. If the Clipboard API is unavailable (insecure context, older browsers), the helper no-ops silently.
 
 **Regeneration:** Clicking the generate button again cancels any pending clear and starts a fresh countdown against the new password.
+
+### Password Requirements Text
+
+Rewords the lines of the password-requirements panel (Change form and Status view), for example for another language. `{0}` is replaced with the live AD policy value for that line. Unset or empty entries keep the built-in wording, so the shipped empty strings change nothing.
+
+```json
+"ClientSettings": {
+  "PasswordRequirements": {
+    "MinLength": "",
+    "RequiresComplexity": "",
+    "HistoryLength": "",
+    "MinAgeDays": "",
+    "MaxAgeDays": ""
+  }
+}
+```
+
+| Key | Built-in text |
+| --- | --- |
+| `MinLength` | `Minimum {0} characters` |
+| `RequiresComplexity` | `Must include uppercase, lowercase, number, and symbol` (no `{0}`) |
+| `HistoryLength` | `Cannot reuse last {0} passwords` |
+| `MinAgeDays` | `Minimum age: {0} day(s) before it can be changed again` |
+| `MaxAgeDays` | `Password expires after {0} days` |
+
+See [Password Policy](Password-Policy.md#custom-wording) for an example.
 
 ---
 

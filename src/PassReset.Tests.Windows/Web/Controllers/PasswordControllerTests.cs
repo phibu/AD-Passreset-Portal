@@ -76,6 +76,26 @@ public class PasswordControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task Get_ExposesConfiguredPasswordRequirementsText()
+    {
+        // Issue #114: ClientSettings.PasswordRequirements reaches the client unchanged;
+        // other entries keep the shipped "" so the SPA falls back to its built-in text.
+        using var factory = _factory.WithWebHostBuilder(b => b.ConfigureAppConfiguration((_, config) =>
+            config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ClientSettings:PasswordRequirements:MinLength"] = "Mindestens {0} Zeichen",
+            })));
+        using var client = factory.CreateClient();
+
+        using var doc = System.Text.Json.JsonDocument.Parse(
+            await client.GetStringAsync("/api/password", TestContext.Current.CancellationToken));
+        var text = doc.RootElement.GetProperty("passwordRequirements");
+
+        Assert.Equal("Mindestens {0} Zeichen", text.GetProperty("minLength").GetString());
+        Assert.Equal(string.Empty, text.GetProperty("historyLength").GetString());
+    }
+
+    [Fact]
     public async Task Post_ValidDebugUser_Returns200()
     {
         using var client = NewClient();

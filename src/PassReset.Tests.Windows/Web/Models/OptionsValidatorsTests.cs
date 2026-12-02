@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Options;
 using PassReset.Common;
-using PassReset.PasswordProvider;
 using PassReset.Web.Models;
 
 namespace PassReset.Tests.Windows.Web.Models;
@@ -8,7 +7,7 @@ namespace PassReset.Tests.Windows.Web.Models;
 /// <summary>
 /// Unit tests for every <see cref="IValidateOptions{TOptions}"/> validator in
 /// <see cref="PassReset.Web.Models"/> plus the pre-existing one in
-/// <see cref="PassReset.PasswordProvider"/>. Each validator must conform to D-08
+/// <see cref="PassReset.Common.PasswordChangeOptionsValidator"/>. Each validator must conform to D-08
 /// message format and must not leak secret values.
 /// </summary>
 public class OptionsValidatorsTests

@@ -171,6 +171,31 @@ describe('PasswordForm', () => {
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
+  it('shows the unexpected-error message, not the credential hint, when the server returns a non-JSON error page', async () => {
+    mockFetchByUrl(
+      {
+        '/api/password': {
+          body: '<html>500 Internal Server Error</html>',
+          init: { status: 500, contentType: 'text/html' },
+        },
+      },
+      { default: { body: '', init: { status: 200 } } },
+    );
+    const user = userEvent.setup();
+    renderForm();
+
+    await fillForm(user, {
+      username: 'jdoe',
+      current: 'OldPass1!',
+      next: 'NewPass1!',
+      verify: 'NewPass1!',
+    });
+    await user.click(screen.getByRole('button', { name: /change password/i }));
+
+    expect(await screen.findByText(/unexpected error/i)).toBeInTheDocument();
+    expect(screen.queryByText(/check your username/i)).not.toBeInTheDocument();
+  });
+
   it('shows approaching-lockout warning banner when server signals ApproachingLockout', async () => {
     // Route submit explicitly so the debounced HIBP pre-call (useHibpCheck, fired on
     // new-password entry) can't steal the single mock — same 2026-04-20 CI race the
@@ -249,5 +274,111 @@ describe('PasswordForm', () => {
     await user.click(screen.getByRole('button', { name: /change password/i }));
 
     expect(await screen.findByText(/too similar/i)).toBeInTheDocument();
+  });
+
+  describe('username helper text', () => {
+    it('shows the configured helper text over the generated hint in email mode', () => {
+      renderForm({
+        useEmail: true,
+        allowedUsernameAttributes: ['mail'],
+        changePasswordForm: { usernameHelpblock: 'Use your Contoso email' },
+      });
+      expect(screen.getByText('Use your Contoso email')).toBeInTheDocument();
+      expect(screen.queryByText('Enter your email address')).not.toBeInTheDocument();
+    });
+
+    it('shows the configured default-domain helper text over the generated hint in username mode', () => {
+      renderForm({
+        useEmail: false,
+        allowedUsernameAttributes: ['samaccountname'],
+        changePasswordForm: { usernameDefaultDomainHelperBlock: 'Use your CORP logon name' },
+      });
+      expect(screen.getByText('Use your CORP logon name')).toBeInTheDocument();
+      expect(screen.queryByText('Enter your username (e.g. jdoe)')).not.toBeInTheDocument();
+    });
+
+    it('falls back to the general helper text in username mode when the default-domain field is empty', () => {
+      renderForm({
+        useEmail: false,
+        allowedUsernameAttributes: ['samaccountname'],
+        changePasswordForm: { usernameHelpblock: 'Use your CORP logon name', usernameDefaultDomainHelperBlock: '' },
+      });
+      expect(screen.getByText('Use your CORP logon name')).toBeInTheDocument();
+    });
+
+    it('shows the generated hint in email mode when the configured helper field is empty', () => {
+      renderForm({
+        useEmail: true,
+        allowedUsernameAttributes: ['mail'],
+        changePasswordForm: { usernameHelpblock: '' },
+      });
+      expect(screen.getByText('Enter your email address')).toBeInTheDocument();
+    });
+
+    it('shows the generated hint when the configured helper fields are empty', () => {
+      renderForm({
+        useEmail: false,
+        allowedUsernameAttributes: ['samaccountname'],
+        changePasswordForm: { usernameHelpblock: '', usernameDefaultDomainHelperBlock: '' },
+      });
+      expect(screen.getByText('Enter your username (e.g. jdoe)')).toBeInTheDocument();
+    });
+  });
+  // Issue #113: the online pwned-password check can be switched off server-side.
+  describe('pwned-password check switch', () => {
+    function pwnedCheckCalls(fetchFn: ReturnType<typeof mockFetchByUrl>) {
+      return fetchFn.mock.calls.filter(
+        ([url]) => typeof url === 'string' && url.includes('/api/password/pwned-check'),
+      );
+    }
+
+    it('checks the new password and shows the indicator by default', async () => {
+      const fetchFn = mockFetchByUrl({
+        '/api/password/pwned-check': { body: { suffixes: '', unavailable: false } },
+      });
+      const user = userEvent.setup();
+      renderForm();
+
+      await user.type(screen.getByLabelText(/^new password/i), 'NewPass1!');
+      await user.tab();
+
+      expect(await screen.findByText(/no known breaches found/i)).toBeInTheDocument();
+      expect(pwnedCheckCalls(fetchFn)).toHaveLength(1);
+    });
+
+    it('does not call the pre-check endpoint or show an indicator when disabled', async () => {
+      const fetchFn = mockFetchByUrl({
+        '/api/password/pwned-check': { body: { suffixes: '', unavailable: false } },
+      });
+      const user = userEvent.setup();
+      renderForm({ pwnedCheckEnabled: false });
+
+      await user.type(screen.getByLabelText(/^new password/i), 'NewPass1!');
+      await user.tab();
+      // Wait past the 400 ms debounce so a scheduled check would have fired.
+      await new Promise((r) => setTimeout(r, 600));
+
+      expect(pwnedCheckCalls(fetchFn)).toHaveLength(0);
+      expect(screen.queryByLabelText(/checking password breach status/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/no known breaches found/i)).not.toBeInTheDocument();
+    });
+
+    it('treats a 404 from the pre-check endpoint as switched off, not as an outage', async () => {
+      // A page loaded before the operator switched the check off still calls the
+      // endpoint; its 404 must hide the indicator even when fail-closed warnings are on.
+      mockFetchByUrl({
+        '/api/password/pwned-check': { body: '', init: { status: 404 } },
+      });
+      const user = userEvent.setup();
+      renderForm({ failOpenOnPwnedCheckUnavailable: false });
+
+      await user.type(screen.getByLabelText(/^new password/i), 'NewPass1!');
+      await user.tab();
+
+      await waitFor(() =>
+        expect(screen.queryByLabelText(/checking password breach status/i)).not.toBeInTheDocument(),
+      );
+      expect(screen.queryByText(/could not verify password safety/i)).not.toBeInTheDocument();
+    });
   });
 });

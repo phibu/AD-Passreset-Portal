@@ -8,6 +8,11 @@ import type {
   StatusResponse,
 } from '../types/settings';
 
+// Client-only code for a response that is not JSON (an HTTP 500 page, a proxy error).
+// It must not be Generic (0): Generic carries the production-redacted credential
+// message, which would tell users to re-check a password that was fine.
+const UNEXPECTED_RESPONSE_CODE = -1;
+
 export async function fetchSettings(): Promise<ClientSettings> {
   const res = await fetch('/api/password');
   if (!res.ok) throw new Error(`Failed to load settings: ${res.status}`);
@@ -30,7 +35,7 @@ export async function changePassword(request: ChangePasswordRequest): Promise<Ap
 
   const contentType = res.headers.get('content-type') ?? '';
   if (!contentType.includes('application/json')) {
-    return { errors: [{ errorCode: 0, message: 'An unexpected server error occurred.' }] };
+    return { errors: [{ errorCode: UNEXPECTED_RESPONSE_CODE, message: 'An unexpected server error occurred.' }] };
   }
 
   const data: ApiResult = await res.json();
@@ -64,7 +69,7 @@ export async function checkStatus(req: StatusCheckRequest): Promise<StatusRespon
 
   const contentType = res.headers.get('content-type') ?? '';
   if (!contentType.includes('application/json')) {
-    return { errors: [{ errorCode: 0, message: 'An unexpected server error occurred.' }] };
+    return { errors: [{ errorCode: UNEXPECTED_RESPONSE_CODE, message: 'An unexpected server error occurred.' }] };
   }
 
   if (res.ok) {
@@ -78,7 +83,8 @@ export async function checkStatus(req: StatusCheckRequest): Promise<StatusRespon
 // FEAT-004: POST the 5-char SHA-1 prefix and receive the raw HIBP range body.
 // Returns null on network error. A 503 response still parses as a valid
 // PwnedCheckResponse with unavailable=true so the caller can render the
-// fail-closed warning state.
+// fail-closed warning state. A 404 means the operator switched the online check
+// off (issue #113) and resolves to disabled=true, which the hook renders as nothing.
 export async function postPwnedCheck(
   prefix: string,
   signal?: AbortSignal,
@@ -94,6 +100,11 @@ export async function postPwnedCheck(
     // 429 / 5xx / any other non-OK: try to parse the body (the 503 fail-closed
     // path returns a valid JSON PwnedCheckResponse). If parsing fails, treat as
     // unavailable so the indicator falls through to the warning/hidden state.
+    // 404: the online check is switched off server-side (not an outage).
+    if (res.status === 404) {
+      return { suffixes: '', unavailable: false, disabled: true };
+    }
+
     if (!res.ok) {
       try {
         const body = (await res.json()) as PwnedCheckResponse;

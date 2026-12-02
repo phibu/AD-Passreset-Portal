@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Caching.Memory;
-using PassReset.Common;
 
-namespace PassReset.PasswordProvider;
+namespace PassReset.Common;
 
 /// <summary>
 /// In-memory TTL cache around <see cref="IPasswordStatusReader.GetEffectivePasswordPolicyAsync"/>.

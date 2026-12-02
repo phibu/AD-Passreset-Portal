@@ -64,6 +64,16 @@ export interface BrandingSettings {
   assetRoot?: string;
 }
 
+// Issue #114: operator overrides for the password-requirements panel lines.
+// `{0}` is replaced with the live policy value; unset or empty = built-in text.
+export interface PasswordRequirementsText {
+  minLength?: string;
+  requiresComplexity?: string;
+  historyLength?: string;
+  minAgeDays?: string;
+  maxAgeDays?: string;
+}
+
 export interface ClientSettings {
   applicationTitle?: string;
   changePasswordTitle?: string;
@@ -82,9 +92,14 @@ export interface ClientSettings {
   branding?: BrandingSettings;
   showAdPasswordPolicy?: boolean;
   clipboardClearSeconds?: number;
+  passwordRequirements?: PasswordRequirementsText;
   // FEAT-004: when true, the blur-triggered HIBP indicator stays silent if HIBP
   // is unreachable (matches server-side PasswordChangeOptions.FailOpenOnPwnedCheckUnavailable).
   failOpenOnPwnedCheckUnavailable?: boolean;
+  // Issue #113: effective state of the online HIBP check, derived server-side from
+  // PasswordChangeOptions.PwnedCheckEnabled (and the offline corpus). false = no
+  // pre-check call and no breach indicator. Absent = enabled (older servers).
+  pwnedCheckEnabled?: boolean;
 }
 
 // FEAT-004: response shape from POST /api/password/pwned-check.
@@ -93,6 +108,8 @@ export interface ClientSettings {
 export interface PwnedCheckResponse {
   suffixes: string;
   unavailable: boolean;
+  // Set by the client when the endpoint answers 404: the check is switched off.
+  disabled?: boolean;
 }
 
 export interface PolicyResponse {
