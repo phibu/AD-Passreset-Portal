@@ -3,6 +3,7 @@ using System.Reflection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using PassReset.Common;
+using PassReset.Common.ChangeEligibility;
 using PassReset.PasswordProvider.Ldap;
 using PassReset.Tests.Fakes;
 
@@ -130,7 +131,8 @@ public class LdapStatusTests
         var sut = new LdapPasswordChangeProvider(
             Options.Create(opts),
             NullLogger<LdapPasswordChangeProvider>.Instance,
-            () => fake);
+            () => fake,
+            new AccountEligibility(Options.Create(opts), NullLogger<AccountEligibility>.Instance));
         return (sut, fake);
     }
 

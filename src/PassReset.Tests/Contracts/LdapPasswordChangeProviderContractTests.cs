@@ -3,6 +3,7 @@ using System.Reflection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using PassReset.Common;
+using PassReset.Common.ChangeEligibility;
 using PassReset.Common.LocalPolicy;
 using PassReset.PasswordProvider.Ldap;
 using PassReset.Tests.Fakes;
@@ -30,7 +31,11 @@ public sealed class LdapPasswordChangeProviderContractTests : IPasswordChangerCo
     // the integer code directly (see LdapErrorMapping.Map switch arm `49 => ...`).
     private const int LdapInvalidCredentialsResultCode = 49;
 
-    protected override IPasswordChanger CreateProvider()
+    protected override IPasswordChanger CreateProvider() => Build(restrictedGroup: null);
+
+    protected override IPasswordChanger CreateProviderRestricting(string group) => Build(group);
+
+    private IPasswordChanger Build(string? restrictedGroup)
     {
         // Fallback for any search filter not explicitly seeded — mirrors a real AD
         // returning zero entries for an unknown user, instead of the fake's default
@@ -47,17 +52,26 @@ public sealed class LdapPasswordChangeProviderContractTests : IPasswordChangerCo
             ServiceAccountPassword = "svcpw",
             LdapHostnames = new[] { "dc01.corp.example.com" },
             LdapPort = 636,
+            RestrictedAdGroups = restrictedGroup is null ? null : new() { restrictedGroup },
         };
         return new LdapPasswordChangeProvider(
             Options.Create(opts),
             NullLogger<LdapPasswordChangeProvider>.Instance,
-            () => _fake);
+            () => _fake,
+            new AccountEligibility(Options.Create(opts), NullLogger<AccountEligibility>.Instance));
     }
 
-    protected override TestUser SeedUser(string username, string currentPassword)
+    protected override TestUser SeedUser(string username, string currentPassword) =>
+        SeedUserInGroups(username, currentPassword);
+
+    protected override TestUser SeedUserInGroups(string username, string currentPassword, params string[] groups)
     {
         var dn = $"CN={username},OU=Users,{BaseDn}";
         var entry = MakeEntry(dn);
+
+        // The memberOf read is a Base-scope search on the user DN with filter (objectClass=user).
+        _fake.OnSearch("(objectClass=user)", MakeResponse(MakeEntry(dn,
+            groups.Select(g => (LdapAttributeNames.MemberOf, $"CN={g},CN=Users,{BaseDn}")).ToArray())));
 
         // Register search rules to resolve the user DN. The provider iterates
         // AllowedUsernameAttributes in order: sAMAccountName → userPrincipalName → mail.

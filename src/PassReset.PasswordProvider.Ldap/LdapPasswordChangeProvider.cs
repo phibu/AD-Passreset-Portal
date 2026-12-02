@@ -2,6 +2,7 @@ using System.DirectoryServices.Protocols;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using PassReset.Common;
+using PassReset.Common.ChangeEligibility;
 
 namespace PassReset.PasswordProvider.Ldap;
 
@@ -18,15 +19,18 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
     private readonly IOptions<PasswordChangeOptions> _options;
     private readonly ILogger<LdapPasswordChangeProvider> _logger;
     private readonly Func<ILdapSession> _sessionFactory;
+    private readonly IAccountEligibility _accountEligibility;
 
     public LdapPasswordChangeProvider(
         IOptions<PasswordChangeOptions> options,
         ILogger<LdapPasswordChangeProvider> logger,
-        Func<ILdapSession> sessionFactory)
+        Func<ILdapSession> sessionFactory,
+        IAccountEligibility accountEligibility)
     {
         _options = options;
         _logger = logger;
         _sessionFactory = sessionFactory;
+        _accountEligibility = accountEligibility;
 
         if (OperatingSystem.IsWindows())
         {
@@ -131,12 +135,15 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
                 return new ApiErrorItem(ApiErrorCode.Generic, "Unexpected directory error.");
         }
 
-        var opts = _options.Value;
-
-        // Group membership policy: deny if user is in any RestrictedAdGroups,
-        // or if AllowedAdGroups is configured and the user is in none of them.
-        var groupCheck = ValidateGroups(session, userDn);
-        if (groupCheck is not null) return groupCheck;
+        // Account rules (Change Eligibility): this adapter reads the facts, the evaluator decides.
+        // The memberOf read is skipped when no group rule is configured.
+        var facts = _accountEligibility.NeedsGroupMembership
+            ? ReadUserGroups(session, userDn) is { } groups
+                ? AccountFacts.WithGroups(username, groups)
+                : AccountFacts.GroupLookupFailed(username)
+            : AccountFacts.WithGroups(username, Array.Empty<string>());
+        var accountCheck = _accountEligibility.Evaluate(facts);
+        if (accountCheck is not null) return accountCheck;
 
         // STAB-004: defense-in-depth client-side check of domain minPwdAge against pwdLastSet.
         // Avoids the round-trip + opaque AD error that the server would return otherwise.
@@ -215,67 +222,8 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
     }
 
     /// <summary>
-    /// Enforces RestrictedAdGroups (deny-list) and AllowedAdGroups (allow-list) membership policy.
-    /// Skips the LDAP round-trip when neither list is configured. Compares the user's memberOf
-    /// values by Common Name (CN=Foo,...) against the configured group names (case-insensitive).
-    /// </summary>
-    /// <returns>
-    /// <see cref="ApiErrorItem"/> with <see cref="ApiErrorCode.ChangeNotPermitted"/> when the user
-    /// is in a restricted group, or absent from a non-empty allowed list. <c>null</c> when allowed.
-    /// </returns>
-    private ApiErrorItem? ValidateGroups(ILdapSession session, string userDn)
-    {
-        var opts = _options.Value;
-        var restricted = opts.RestrictedAdGroups ?? new List<string>();
-        var allowed    = opts.AllowedAdGroups    ?? new List<string>();
-        if (restricted.Count == 0 && allowed.Count == 0)
-            return null;  // Nothing to enforce — skip the LDAP round-trip.
-
-        var userGroups = ReadUserGroups(session, userDn);
-
-        // Fail closed: if memberOf could not be read, we cannot evaluate either policy
-        // safely. Deny-list bypass would be especially dangerous (user appears unrestricted
-        // when in reality the lookup itself failed). Allow-list mode is also denied since
-        // the user trivially appears in no allowed groups.
-        if (userGroups is null)
-        {
-            _logger.LogError(
-                "Change denied: memberOf lookup failed for {UserDn}; cannot evaluate group policy. " +
-                "Verify the service account has read access to the user's memberOf attribute.",
-                userDn);
-            return new ApiErrorItem(ApiErrorCode.ChangeNotPermitted, MessageFor(ApiErrorCode.ChangeNotPermitted));
-        }
-
-        if (restricted.Count > 0)
-        {
-            foreach (var g in restricted)
-            {
-                if (userGroups.Contains(g, StringComparer.OrdinalIgnoreCase))
-                {
-                    _logger.LogInformation(
-                        "Change denied: user {UserDn} is in restricted group {Group}", userDn, g);
-                    return new ApiErrorItem(ApiErrorCode.ChangeNotPermitted, MessageFor(ApiErrorCode.ChangeNotPermitted));
-                }
-            }
-        }
-
-        if (allowed.Count > 0)
-        {
-            var anyAllowed = allowed.Any(g => userGroups.Contains(g, StringComparer.OrdinalIgnoreCase));
-            if (!anyAllowed)
-            {
-                _logger.LogInformation(
-                    "Change denied: user {UserDn} is not in any of the AllowedAdGroups", userDn);
-                return new ApiErrorItem(ApiErrorCode.ChangeNotPermitted, MessageFor(ApiErrorCode.ChangeNotPermitted));
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary>
     /// Reads the <c>memberOf</c> attribute for <paramref name="userDn"/> and extracts the CN of each
-    /// distinguished name. Returns <c>null</c> on any LDAP failure so the caller can fail closed:
+    /// distinguished name. Returns <c>null</c> on any LDAP failure, reported to Change Eligibility as a failed lookup:
     /// a silent empty list would let the deny-list path bypass <c>RestrictedAdGroups</c> when the
     /// service account lacks read permission on <c>memberOf</c>. An empty (non-null) list means
     /// "lookup succeeded, user has no group memberships."
@@ -309,7 +257,7 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
         {
             _logger.LogError(ex,
                 "memberOf lookup failed for {UserDn}. Group policy cannot be evaluated; " +
-                "the change request will be denied (fail-closed).", userDn);
+                "Change Eligibility decides per AllowOnGroupCheckFailure.", userDn);
             return null;
         }
     }

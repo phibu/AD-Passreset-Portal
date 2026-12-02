@@ -5,6 +5,7 @@ using System.DirectoryServices;
 using System.DirectoryServices.AccountManagement;
 using System.DirectoryServices.ActiveDirectory;
 using PassReset.Common;
+using PassReset.Common.ChangeEligibility;
 
 namespace PassReset.PasswordProvider;
 
@@ -18,16 +19,19 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
     private readonly PasswordChangeOptions _options;
     private readonly ILogger<PasswordChangeProvider> _logger;
     private readonly IPrincipalContextFactory _contextFactory;
+    private readonly IAccountEligibility _accountEligibility;
     private IdentityType _idType = IdentityType.UserPrincipalName;
 
     public PasswordChangeProvider(
         ILogger<PasswordChangeProvider> logger,
         IOptions<PasswordChangeOptions> options,
-        IPrincipalContextFactory contextFactory)
+        IPrincipalContextFactory contextFactory,
+        IAccountEligibility accountEligibility)
     {
         _logger  = logger;
         _options = options.Value;
         _contextFactory = contextFactory;
+        _accountEligibility = accountEligibility;
         SetIdType();
     }
 
@@ -91,9 +95,14 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
                 return new ApiErrorItem(ApiErrorCode.InvalidCredentials);
             }
 
-            var groupItem = ValidateGroups(userPrincipal);
-            if (groupItem != null)
-                return groupItem;
+            // Account rules (Change Eligibility): this adapter reads the facts, the evaluator decides.
+            // The group read is skipped when no group rule is configured.
+            var facts = _accountEligibility.NeedsGroupMembership
+                ? ReadGroupFacts(userPrincipal, username)
+                : AccountFacts.WithGroups(username, Array.Empty<string>());
+            var accountItem = _accountEligibility.Evaluate(facts);
+            if (accountItem != null)
+                return accountItem;
 
             if (userPrincipal.UserCannotChangePassword)
             {
@@ -399,60 +408,36 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
         return string.IsNullOrWhiteSpace(domain) || parts.Length > 1 ? username : $"{username}@{domain}";
     }
 
-    private ApiErrorItem? ValidateGroups(UserPrincipal userPrincipal)
+    /// <summary>
+    /// Reads the user's group names for Change Eligibility: <c>GetGroups()</c> first, then
+    /// <c>GetAuthorizationGroups()</c>. When both fail, reports a failed lookup; the evaluator
+    /// then decides per <see cref="PasswordChangeOptions.AllowOnGroupCheckFailure"/>.
+    /// </summary>
+    private AccountFacts ReadGroupFacts(UserPrincipal userPrincipal, string username)
     {
-        var hasAllowList = _options.AllowedAdGroups is { Count: > 0 };
-        var hasBlockList = _options.RestrictedAdGroups is { Count: > 0 };
-
-        if (!hasAllowList && !hasBlockList)
-            return null; // No restrictions configured — permit all
-
-        PrincipalSearchResult<Principal> groups;
-
         try
         {
-            groups = userPrincipal.GetGroups();
+            // Materialise inside the try: PrincipalSearchResult enumerates lazily and can throw then.
+            return AccountFacts.WithGroups(username, userPrincipal.GetGroups().Select(g => g.Name).ToList());
         }
         catch (Exception ex)
         {
             _logger.LogWarning(new EventId(887), ex,
                 "GetGroups() failed for {User} — falling back to GetAuthorizationGroups()",
                 userPrincipal.UserPrincipalName);
-            try
-            {
-                groups = userPrincipal.GetAuthorizationGroups();
-            }
-            catch (Exception ex2)
-            {
-                _logger.LogError(new EventId(888), ex2,
-                    "GetAuthorizationGroups() also failed for {User} — {Action} per AllowOnGroupCheckFailure={Flag}",
-                    userPrincipal.UserPrincipalName,
-                    _options.AllowOnGroupCheckFailure ? "allowing" : "denying",
-                    _options.AllowOnGroupCheckFailure);
-                return _options.AllowOnGroupCheckFailure
-                    ? null
-                    : new ApiErrorItem(ApiErrorCode.ChangeNotPermitted,
-                        "Group membership check failed — password change denied for safety");
-            }
         }
 
-        var groupNames = groups.Select(g => g.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        // Block list takes priority
-        if (hasBlockList && _options.RestrictedAdGroups!.Any(r => groupNames.Contains(r)))
+        try
         {
-            _logger.LogWarning("User {User} is a member of a restricted group", userPrincipal.SamAccountName);
-            return new ApiErrorItem(ApiErrorCode.ChangeNotPermitted, "User is in a restricted group");
+            return AccountFacts.WithGroups(username,
+                userPrincipal.GetAuthorizationGroups().Select(g => g.Name).ToList());
         }
-
-        // Allow list: user must belong to at least one allowed group
-        if (hasAllowList && !_options.AllowedAdGroups!.Any(a => groupNames.Contains(a)))
+        catch (Exception ex)
         {
-            _logger.LogWarning("User {User} is not in any allowed group", userPrincipal.SamAccountName);
-            return new ApiErrorItem(ApiErrorCode.ChangeNotPermitted, "User is not in an allowed group");
+            _logger.LogError(new EventId(888), ex,
+                "GetAuthorizationGroups() also failed for {User}", userPrincipal.UserPrincipalName);
+            return AccountFacts.GroupLookupFailed(username);
         }
-
-        return null;
     }
 
     private ApiErrorItem? CheckMinimumPasswordAge(UserPrincipal userPrincipal)

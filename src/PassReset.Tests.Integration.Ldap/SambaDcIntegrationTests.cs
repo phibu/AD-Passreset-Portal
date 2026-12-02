@@ -2,6 +2,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using PassReset.Common;
+using PassReset.Common.ChangeEligibility;
 using PassReset.PasswordProvider.Ldap;
 using Xunit;
 
@@ -44,7 +45,8 @@ public class SambaDcIntegrationTests
         var provider = new LdapPasswordChangeProvider(
             Options.Create(opts),
             NullLogger<LdapPasswordChangeProvider>.Instance,
-            () => session);
+            () => session,
+            new AccountEligibility(Options.Create(opts), NullLogger<AccountEligibility>.Instance));
 
         var testUser = Environment.GetEnvironmentVariable("PASSRESET_TEST_USERNAME") ?? "testuser";
         var oldPw    = Environment.GetEnvironmentVariable("PASSRESET_TEST_OLD_PASSWORD") ?? "OldPass1!";

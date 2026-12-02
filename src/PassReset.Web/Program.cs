@@ -302,6 +302,10 @@ try
     // The shared wiring (lockout decorator, seam mapping, expiry) is registered ONCE below.
     Type adapterType;
 
+    // Change Eligibility account rules (group allow/deny, AllowOnGroupCheckFailure): one
+    // provider-neutral evaluator that both directory adapters call after the password check.
+    builder.Services.AddSingleton<IAccountEligibility, AccountEligibility>();
+
     if (webSettings.UseDebugProvider)
     {
         builder.Services.AddSingleton<DebugPasswordChangeProvider>();

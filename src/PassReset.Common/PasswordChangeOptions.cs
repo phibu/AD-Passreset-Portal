@@ -85,8 +85,10 @@ public class PasswordChangeOptions : IAppSettings
         PwnedCheckEnabled && string.IsNullOrWhiteSpace(LocalPolicy?.LocalPwnedPasswordsPath);
 
     /// <summary>
-    /// When true, allows the password change if both AD group membership checks
-    /// (GetGroups and GetAuthorizationGroups) fail.
+    /// When true, allows the password change if the directory adapter cannot read the user's
+    /// groups (Windows: both GetGroups and GetAuthorizationGroups fail; LDAP: the memberOf read fails).
+    /// Applies only when <see cref="RestrictedAdGroups"/> or <see cref="AllowedAdGroups"/> is set.
+    /// Evaluated by Change Eligibility, the same for every Provider Mode.
     /// Default: false (deny on failure — safer).
     /// BREAKING CHANGE from v1 behavior which allowed by default.
     /// </summary>

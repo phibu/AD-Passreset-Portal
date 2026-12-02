@@ -15,8 +15,7 @@ namespace PassReset.Tests.Contracts;
 /// provider's implementation-specific test suite because the fixture cost of encoding
 /// them in the contract (AD group membership synthesis, disabled-account flags, pwdLastSet
 /// arithmetic) outweighs the parity value:
-///   RestrictedGroup -> ChangeNotPermitted         (see LdapPasswordChangeProviderTests)
-///   AllowedGroup miss -> ChangeNotPermitted       (see LdapPasswordChangeProviderTests)
+///   AllowedGroup miss -> ChangeNotPermitted       (see AccountEligibilityTests: the rules are provider-neutral)
 ///   PreCheckMinPwdAge -> PasswordTooRecentlyChanged (see LdapPasswordChangeProviderTests)
 ///   Disabled account -> ChangeNotPermitted        (provider-specific)
 ///   Portal lockout   -> PortalLockout             (LockoutPasswordChangeProvider decorator)
@@ -36,6 +35,16 @@ public abstract class IPasswordChangerContract
     /// value surfaces <see cref="ApiErrorCode.InvalidCredentials"/>).
     /// </summary>
     protected abstract TestUser SeedUser(string username, string currentPassword);
+
+    /// <summary>
+    /// Like <see cref="SeedUser"/>, and also makes the user a member of <paramref name="groups"/>.
+    /// </summary>
+    protected abstract TestUser SeedUserInGroups(string username, string currentPassword, params string[] groups);
+
+    /// <summary>
+    /// Builds a fresh provider configured with <paramref name="group"/> in <c>RestrictedAdGroups</c>.
+    /// </summary>
+    protected abstract IPasswordChanger CreateProviderRestricting(string group);
 
     /// <summary>
     /// Reconstructs <see cref="Sut"/> so that <paramref name="term"/> is in the
@@ -148,5 +157,29 @@ public abstract class IPasswordChangerContract
 
         Assert.NotNull(result);
         Assert.Equal(ApiErrorCode.BannedWord, result!.ErrorCode);
+    }
+
+    // ADR-0004: the account rules (Change Eligibility) run only after the current password is verified.
+
+    [Fact]
+    public virtual async Task WrongPassword_InRestrictedGroup_ReturnsInvalidCredentials()
+    {
+        var provider = CreateProviderRestricting("Domain Admins");
+        var user = SeedUserInGroups("alice", "CorrectPass1!", "Domain Admins");
+
+        var result = await provider.PerformPasswordChangeAsync(user.Username, "WrongPass1!", "NewPass1!");
+
+        Assert.Equal(ApiErrorCode.InvalidCredentials, result?.ErrorCode);
+    }
+
+    [Fact]
+    public virtual async Task CorrectPassword_InRestrictedGroup_ReturnsChangeNotPermitted()
+    {
+        var provider = CreateProviderRestricting("Domain Admins");
+        var user = SeedUserInGroups("alice", "CorrectPass1!", "Domain Admins");
+
+        var result = await provider.PerformPasswordChangeAsync(user.Username, user.Password, "NewPass1!");
+
+        Assert.Equal(ApiErrorCode.ChangeNotPermitted, result?.ErrorCode);
     }
 }

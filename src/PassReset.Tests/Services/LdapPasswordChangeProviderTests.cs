@@ -3,6 +3,7 @@ using System.Reflection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using PassReset.Common;
+using PassReset.Common.ChangeEligibility;
 using PassReset.PasswordProvider.Ldap;
 using PassReset.Tests.Fakes;
 using Xunit;
@@ -27,7 +28,8 @@ public class LdapPasswordChangeProviderTests
         var sut = new LdapPasswordChangeProvider(
             Options.Create(opts),
             NullLogger<LdapPasswordChangeProvider>.Instance,
-            () => fake);
+            () => fake,
+            new AccountEligibility(Options.Create(opts), NullLogger<AccountEligibility>.Instance));
         return (sut, fake);
     }
 
@@ -380,6 +382,35 @@ public class LdapPasswordChangeProviderTests
         Assert.NotNull(result);
         Assert.Equal(ApiErrorCode.ChangeNotPermitted, result!.ErrorCode);
         Assert.Equal(0, fake.ModifyCallCount);
+    }
+
+    [Fact]
+    public async Task PerformPasswordChangeAsync_GroupReadFails_WithAllowOnGroupCheckFailure_WritesThePassword()
+    {
+        var opts = new PasswordChangeOptions
+        {
+            AllowedUsernameAttributes = new[] { "samaccountname" },
+            RestrictedAdGroups = new() { "Domain Admins" },
+            AllowOnGroupCheckFailure = true,
+            EnforceMinimumPasswordAge = false,
+            BaseDn = "DC=corp,DC=example,DC=com",
+            ServiceAccountDn = "CN=svc,DC=corp,DC=example,DC=com",
+            ServiceAccountPassword = "svcpw",
+            LdapHostnames = new[] { "dc01.corp.example.com" },
+            LdapPort = 636,
+        };
+        var (sut, fake) = Build(opts);
+
+        fake.OnSearch(
+            "(sAMAccountName=alice)",
+            MakeResponse(MakeEntry("CN=Alice,OU=Users,DC=corp,DC=example,DC=com")));
+        fake.OnSearchThrow("(objectClass=user)", new LdapException("Insufficient access rights"));
+        fake.OnModify("CN=Alice", MakeModifyResponse());
+
+        var result = await sut.PerformPasswordChangeAsync("alice", "OldPass1!", "NewPass1!");
+
+        Assert.Null(result);
+        Assert.Equal(1, fake.ModifyCallCount);
     }
 
     [Fact]
