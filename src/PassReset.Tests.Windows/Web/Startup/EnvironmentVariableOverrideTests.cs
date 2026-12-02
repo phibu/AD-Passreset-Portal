@@ -151,10 +151,11 @@ public class EnvironmentVariableOverrideTests : IDisposable
     {
         // Issue #116: container secrets are files named by the setting's env-var name
         // (e.g. Docker/Compose secrets under /run/secrets), read when PASSRESET_SECRETS_DIR is set.
+        // The key-per-file source trims one trailing platform line ending (\n on Linux, \r\n on Windows).
         var dir = Directory.CreateTempSubdirectory("secrets-");
         try
         {
-            File.WriteAllText(Path.Combine(dir.FullName, "PasswordChangeOptions__ServiceAccountPassword"), "svc-from-file\n");
+            File.WriteAllText(Path.Combine(dir.FullName, "PasswordChangeOptions__ServiceAccountPassword"), "svc-from-file" + Environment.NewLine);
             SetEnv("PASSRESET_SECRETS_DIR", dir.FullName);
 
             using var factory = new EnvVarFactory();
