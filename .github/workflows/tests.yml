@@ -28,8 +28,20 @@ jobs:
       - name: Restore .NET dependencies
         run: dotnet restore src/PassReset.sln
 
-      - name: Backend tests with coverage (coverlet.msbuild)
-        run: dotnet test src/PassReset.sln --configuration Release --no-restore -p:CollectCoverage=true
+      # Microsoft.Testing.Platform runner (global.json) with the coverlet.MTP extension.
+      # Coverage runs per project: the LDAP integration project has no coverage extension.
+      - name: Backend tests with coverage (coverlet.MTP)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($p in 'PassReset.Tests', 'PassReset.Tests.Windows') {
+            dotnet test --project "src/$p" --configuration Release --no-restore `
+              --results-directory "${{ github.workspace }}/TestResults/$p" `
+              --coverlet --coverlet-output-format cobertura `
+              --coverlet-threshold 20 --coverlet-threshold-type line,branch --coverlet-threshold-stat total `
+              --coverlet-exclude '[xunit.*]*' --coverlet-exclude '[*.Tests]*' --coverlet-exclude '[*.Tests.Windows]*' `
+              --coverlet-exclude-by-file '**/Program.cs'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Install npm dependencies
         working-directory: src/PassReset.Web/ClientApp
@@ -44,7 +56,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: backend-coverage
-          path: src/PassReset.Tests/TestResults/coverage.cobertura.xml
+          path: TestResults/**/coverage.cobertura.*.xml
           retention-days: 30
 
       - name: Upload frontend coverage
@@ -264,4 +276,4 @@ jobs:
 
       - name: Run LDAP integration tests
         working-directory: src/PassReset.Tests.Integration.Ldap
-        run: dotnet test -c Release --logger "console;verbosity=detailed"
+        run: dotnet test -c Release --output Detailed

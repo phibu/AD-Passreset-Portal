@@ -116,7 +116,7 @@ jobs:
       # PassReset.Tests.Integration.Ldap is in the filter too; it skips itself unless
       # PASSRESET_INTEGRATION_LDAP=1 (the Samba job in tests.yml sets that).
       - name: Cross-platform unit tests
-        run: dotnet test src/PassReset.CrossPlatform.slnf --no-build --configuration Release
+        run: dotnet test --solution src/PassReset.CrossPlatform.slnf --no-build --configuration Release
 
       - name: Smoke start (ProviderMode=Auto wires the LDAP adapter)
         working-directory: src/PassReset.Web
