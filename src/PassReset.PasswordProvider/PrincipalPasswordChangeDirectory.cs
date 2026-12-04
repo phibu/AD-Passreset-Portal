@@ -68,10 +68,8 @@ public sealed class PrincipalPasswordChangeDirectory : IPasswordChangeDirectory
         public TimeSpan ReadMinimumPasswordAge()
         {
             using var entry = WindowsDirectoryConnection.AcquireDomainEntry(_options);
-            var rawValue = entry.Properties["minPwdAge"].Value;
-
-            // minPwdAge is stored as a negative 100-nanosecond interval; 0 means no minimum age
-            return rawValue is long ticks ? TimeSpan.FromTicks(Math.Abs(ticks)) : TimeSpan.Zero;
+            // ADSI returns minPwdAge as IADsLargeInteger, not long (#140). Missing or 0 means no minimum age.
+            return AdsiLargeInteger.ToInterval(entry.Properties["minPwdAge"].Value) ?? TimeSpan.Zero;
         }
 
         public void Dispose() => _context.Dispose();
