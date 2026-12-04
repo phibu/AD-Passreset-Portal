@@ -9,9 +9,9 @@ using PassReset.Tests.Windows.Fakes;
 namespace PassReset.Tests.Windows.PasswordProvider;
 
 /// <summary>
-/// When both group reads fail (<c>GetGroups()</c> and <c>GetAuthorizationGroups()</c>), the Windows
-/// adapter leaves the decision to <see cref="PasswordChangeOptions.AllowOnGroupCheckFailure"/>,
-/// the same as LDAP mode.
+/// The Windows adapter reads groups with <c>GetGroups()</c> and falls back to
+/// <c>GetAuthorizationGroups()</c>. When both fail, it leaves the decision to
+/// <see cref="PasswordChangeOptions.AllowOnGroupCheckFailure"/>, the same as LDAP mode.
 /// </summary>
 public sealed class PasswordChangeProviderGroupReadTests
 {
@@ -24,12 +24,26 @@ public sealed class PasswordChangeProviderGroupReadTests
     public PasswordChangeProviderGroupReadTests()
     {
         _alice = _directory.AddAccount("alice", "alice@corp.example.com", Password);
-        _alice.GroupReadsFail = true;
+        _alice.Groups.Add("Domain Admins");
+    }
+
+    [Fact]
+    public async Task GetGroupsFails_FallsBackToAuthorizationGroups()
+    {
+        _alice.GetGroupsFails = true;
+        var provider = Build(allowOnGroupCheckFailure: true);
+
+        var result = await provider.PerformPasswordChangeAsync("alice", Password, NewPassword);
+
+        // The fallback read found the restricted group, so the group-failure option never applied.
+        Assert.Equal(ApiErrorCode.ChangeNotPermitted, result?.ErrorCode);
+        Assert.Equal(0, _alice.SavedChanges);
     }
 
     [Fact]
     public async Task BothGroupReadsFail_AllowOnGroupCheckFailure_ChangesThePassword()
     {
+        FailBothGroupReads();
         var provider = Build(allowOnGroupCheckFailure: true);
 
         var result = await provider.PerformPasswordChangeAsync("alice", Password, NewPassword);
@@ -41,12 +55,19 @@ public sealed class PasswordChangeProviderGroupReadTests
     [Fact]
     public async Task BothGroupReadsFail_WithoutAllowOnGroupCheckFailure_ReturnsChangeNotPermitted()
     {
+        FailBothGroupReads();
         var provider = Build(allowOnGroupCheckFailure: false);
 
         var result = await provider.PerformPasswordChangeAsync("alice", Password, NewPassword);
 
         Assert.Equal(ApiErrorCode.ChangeNotPermitted, result?.ErrorCode);
         Assert.Equal(0, _alice.SavedChanges);
+    }
+
+    private void FailBothGroupReads()
+    {
+        _alice.GetGroupsFails = true;
+        _alice.GetAuthorizationGroupsFails = true;
     }
 
     private PasswordChangeProvider Build(bool allowOnGroupCheckFailure)

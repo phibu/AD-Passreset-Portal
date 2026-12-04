@@ -1,7 +1,7 @@
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using System.DirectoryServices;
 using System.DirectoryServices.AccountManagement;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using PassReset.Common;
 
 namespace PassReset.PasswordProvider;
@@ -17,6 +17,10 @@ public sealed class PrincipalPasswordChangeDirectory : IPasswordChangeDirectory
     private readonly IPrincipalContextFactory _contextFactory;
     private readonly ILogger<PrincipalPasswordChangeDirectory> _logger;
 
+    /// <summary>Creates the production directory.</summary>
+    /// <param name="options">The connection settings (automatic context or explicit LDAP host and service account).</param>
+    /// <param name="contextFactory">Creates the <see cref="PrincipalContext"/> and finds users in it.</param>
+    /// <param name="logger">Logs the connection steps.</param>
     public PrincipalPasswordChangeDirectory(
         IOptions<PasswordChangeOptions> options,
         IPrincipalContextFactory contextFactory,

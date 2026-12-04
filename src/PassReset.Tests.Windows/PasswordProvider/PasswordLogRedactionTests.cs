@@ -149,11 +149,18 @@ public sealed class PasswordLogRedactionTests
         var directory = new FakePasswordChangeDirectory();
         FakeAccount Seed(string name) => directory.AddAccount(name, $"{name}@corp.example.com", CurrentSentinel);
 
-        Seed("groupfail").GroupReadsFail = true;
-        Seed("tooRecent").ChangePasswordFailure = new COMException("constraint violation (fake)", unchecked((int)0x8007202F));
-        Seed("comFault").ChangePasswordFailure = new COMException("server down (fake)", unchecked((int)0x8007203A));
+        const int ErrorDsConstraintViolation = unchecked((int)0x8007202F); // classified: too recent
+        const int ErrorDsServerDown = unchecked((int)0x8007203A);          // unclassified: Generic
+
+        var groupFail = Seed("groupfail");
+        groupFail.GetGroupsFails = true;
+        groupFail.GetAuthorizationGroupsFails = true;
+        Seed("tooRecent").ChangePasswordFailure = new COMException("constraint violation (fake)", ErrorDsConstraintViolation);
+        Seed("comFault").ChangePasswordFailure = new COMException("server down (fake)", ErrorDsServerDown);
         Seed("denied").ChangePasswordFailure = new UnauthorizedAccessException("access denied (fake)");
-        Seed("mustChange").LastPasswordSet = null;
+        var mustChange = Seed("mustChange");
+        mustChange.LastPasswordSet = null;
+        mustChange.CorrectPasswordLogonError = FakeAccount.ErrorPasswordMustChange;
         Seed("reuse");
 
         var opts = Options.Create(new PasswordChangeOptions
@@ -181,6 +188,7 @@ public sealed class PasswordLogRedactionTests
         Assert.Equal(ApiErrorCode.ComplexPassword,
             (await provider.PerformPasswordChangeAsync("reuse", CurrentSentinel, CurrentSentinel))?.ErrorCode);
         Assert.Null(await provider.PerformPasswordChangeAsync("mustChange", CurrentSentinel, NewSentinel));
+        Assert.True(mustChange.MustChangeFlagCleared);
 
         // Positive control: the catch blocks logged their exceptions, so the sites really ran.
         Assert.Contains(sink.Events, e => e.Exception is PasswordException);

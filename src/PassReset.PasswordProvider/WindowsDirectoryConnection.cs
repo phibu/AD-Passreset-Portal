@@ -1,7 +1,7 @@
-using Microsoft.Extensions.Logging;
 using System.DirectoryServices;
 using System.DirectoryServices.AccountManagement;
 using System.DirectoryServices.ActiveDirectory;
+using Microsoft.Extensions.Logging;
 using PassReset.Common;
 
 namespace PassReset.PasswordProvider;
@@ -12,6 +12,10 @@ namespace PassReset.PasswordProvider;
 /// </summary>
 internal static class WindowsDirectoryConnection
 {
+    /// <summary>
+    /// Creates the domain <see cref="PrincipalContext"/>: the automatic context, or the configured
+    /// LDAP host with the service account. The caller disposes it.
+    /// </summary>
     public static PrincipalContext AcquirePrincipalContext(
         IPrincipalContextFactory contextFactory, PasswordChangeOptions options, ILogger logger)
     {
@@ -36,6 +40,10 @@ internal static class WindowsDirectoryConnection
             password: options.LdapPassword);
     }
 
+    /// <summary>
+    /// Opens the domain root <see cref="DirectoryEntry"/>, to read domain policy attributes.
+    /// The caller disposes it.
+    /// </summary>
     public static DirectoryEntry AcquireDomainEntry(PasswordChangeOptions options)
     {
         if (options.UseAutomaticContext)
@@ -50,6 +58,7 @@ internal static class WindowsDirectoryConnection
             authType);
     }
 
+    /// <summary>Finds a user by the <c>mail</c> attribute; <c>null</c> when no user matches.</summary>
     public static UserPrincipal? FindByMail(PrincipalContext ctx, string mail)
     {
         // mail is not a native IdentityType — use query-by-example via PrincipalSearcher.
