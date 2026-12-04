@@ -75,3 +75,8 @@ deploy/docker/secrets/
 
 # TypeScript incremental build info
 *.tsbuildinfo
+
+# ── Local lab credentials (smoke tests) — never commit ──────────────────────
+.env
+.env.*
+!.env.example
