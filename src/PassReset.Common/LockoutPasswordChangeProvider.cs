@@ -195,7 +195,7 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
         {
             _logger.LogWarning(
                 "Portal lockout active for {Username} — {Count}/{Threshold} failures in window, AD not contacted",
-                username, entry.Count, threshold);
+                LogSanitizer.ForLog(username), entry.Count, threshold);
             return true;
         }
 
@@ -213,7 +213,7 @@ public sealed class LockoutPasswordChangeProvider : IPasswordChanger, IPasswordS
 
         _logger.LogWarning(
             "Portal failure counter for {Username}: {Count}/{Threshold}",
-            username, newCount, threshold);
+            LogSanitizer.ForLog(username), newCount, threshold);
 
         return newCount == threshold;
     }

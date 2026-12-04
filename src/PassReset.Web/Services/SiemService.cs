@@ -151,7 +151,7 @@ internal sealed class SiemService : ISiemService, IDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Syslog structured delivery failed for event {Event} user {User}", evt.EventType, evt.Username);
+            _logger.LogError(ex, "Syslog structured delivery failed for event {Event} user {User}", evt.EventType, LogSanitizer.ForLog(evt.Username));
         }
     }
 
