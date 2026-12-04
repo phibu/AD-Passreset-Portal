@@ -1,3 +1,4 @@
+using PassReset.Common;
 using PassReset.Web.Services;
 
 namespace PassReset.Web.Helpers;
@@ -19,7 +20,7 @@ internal sealed class NoOpEmailService : IEmailService
     {
         _logger.LogDebug(
             "NoOpEmailService: suppressed email to={To} subject={Subject}",
-            toAddress, subject);
+            LogSanitizer.ForLog(toAddress), LogSanitizer.ForLog(subject));
         return Task.CompletedTask;
     }
 }
