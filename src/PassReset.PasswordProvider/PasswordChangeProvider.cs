@@ -3,7 +3,6 @@ using Microsoft.Extensions.Options;
 using System.Diagnostics;
 using System.DirectoryServices;
 using System.DirectoryServices.AccountManagement;
-using System.DirectoryServices.ActiveDirectory;
 using PassReset.Common;
 using PassReset.Common.ChangeEligibility;
 
@@ -19,6 +18,7 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
     private readonly PasswordChangeOptions _options;
     private readonly ILogger<PasswordChangeProvider> _logger;
     private readonly IPrincipalContextFactory _contextFactory;
+    private readonly IPasswordChangeDirectory _directory;
     private readonly IAccountEligibility _accountEligibility;
     private IdentityType _idType = IdentityType.UserPrincipalName;
 
@@ -26,11 +26,13 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
         ILogger<PasswordChangeProvider> logger,
         IOptions<PasswordChangeOptions> options,
         IPrincipalContextFactory contextFactory,
+        IPasswordChangeDirectory directory,
         IAccountEligibility accountEligibility)
     {
         _logger  = logger;
         _options = options.Value;
         _contextFactory = contextFactory;
+        _directory = directory;
         _accountEligibility = accountEligibility;
         SetIdType();
     }
@@ -42,17 +44,17 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
 
         try
         {
-            using var principalContext = AcquirePrincipalContext();
+            using var session = _directory.Open();
 
             // ─ Step: user-lookup ────────────────────────────────────────────────
-            UserPrincipal? userPrincipal;
+            IPasswordChangeAccount? account;
             using (_logger.BeginScope(new { Step = "user-lookup" }))
             {
                 var lookupSw = Stopwatch.StartNew();
                 _logger.LogDebug("user-lookup: start");
                 try
                 {
-                    userPrincipal = FindUser(principalContext, username);
+                    account = FindUser(username, session.FindUser, session.FindUserByMail);
                 }
                 finally
                 {
@@ -60,7 +62,7 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
                 }
             }
 
-            if (userPrincipal == null)
+            if (account == null)
             {
                 _logger.LogWarning("User principal ({Username}) not found", username);
                 return new ApiErrorItem(ApiErrorCode.UserNotFound);
@@ -71,10 +73,10 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
             using var adContext = _logger.BeginScope(new Dictionary<string, object>
             {
                 ["Domain"] = _options.DefaultDomain ?? "unknown",
-                ["DomainController"] = principalContext.ConnectedServer ?? "unknown",
+                ["DomainController"] = session.ConnectedServer ?? "unknown",
                 ["IdentityType"] = _idType.ToString(),
-                ["UserCannotChangePassword"] = userPrincipal.UserCannotChangePassword,
-                ["LastPasswordSetUtc"] = userPrincipal.LastPasswordSet?.ToUniversalTime().ToString("o") ?? "null",
+                ["UserCannotChangePassword"] = account.UserCannotChangePassword,
+                ["LastPasswordSetUtc"] = account.LastPasswordSet?.ToUniversalTime().ToString("o") ?? "null",
             });
 
             // The AD minimum length and the HIBP breach check run in the provider-neutral
@@ -82,20 +84,20 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
 
             _logger.LogInformation("PerformPasswordChange for user {Username}", username);
 
-            var identity = userPrincipal.UserPrincipalName ?? userPrincipal.SamAccountName
+            var identity = account.UserPrincipalName ?? account.SamAccountName
                 ?? throw new InvalidOperationException($"User has neither UserPrincipalName nor SamAccountName (input: {username})");
 
             // Verify the current password BEFORE any account-state check. The group, flag and
             // minimum-age codes (ChangeNotPermitted, PasswordTooRecentlyChanged) are not redacted,
             // so they must reach only a caller who knows the password; otherwise they would show
             // that the account exists. A wrong password counts toward the portal lockout.
-            if (!ValidateUserCredentials(identity, currentPassword, principalContext))
+            if (!ValidateUserCredentials(identity, currentPassword, session.ValidateCredentials, session.NetworkLogon))
             {
                 _logger.LogWarning("Invalid current password for user {Username}", username);
                 return new ApiErrorItem(ApiErrorCode.InvalidCredentials);
             }
 
-            if (userPrincipal.UserCannotChangePassword)
+            if (account.UserCannotChangePassword)
             {
                 _logger.LogWarning("User principal {Username} cannot change password (UserCannotChangePassword flag)", username);
                 return new ApiErrorItem(ApiErrorCode.ChangeNotPermitted);
@@ -105,15 +107,15 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
             // The evaluator runs the group and minPwdAge reads only when a rule needs them. AD still
             // enforces minPwdAge on the write; ClassifyChangePasswordHResult maps that rejection.
             var accountItem = _accountEligibility.Evaluate(
-                AccountFacts.ReadGroupsOnDemand(username, () => ReadGroupNames(userPrincipal))
+                AccountFacts.ReadGroupsOnDemand(username, () => ReadGroupNames(account))
                     .ReadPasswordAgeOnDemand(
-                        () => ReadPasswordLastSet(userPrincipal),
-                        ReadMinimumPasswordAge));
+                        () => ReadPasswordLastSet(account),
+                        () => ReadMinimumPasswordAge(session)));
             if (accountItem != null)
                 return accountItem;
 
             // Capture must-change-at-next-logon state BEFORE the password change
-            var mustChangeFlag = IsMustChangePasswordFlagSet(userPrincipal);
+            var mustChangeFlag = IsMustChangePasswordFlagSet(account);
 
             // ─ Step: change-password-internal ────────────────────────────────────
             using (_logger.BeginScope(new { Step = "change-password-internal" }))
@@ -122,7 +124,7 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
                 _logger.LogDebug("change-password-internal: start");
                 try
                 {
-                    ChangePasswordInternal(currentPassword, newPassword, userPrincipal);
+                    ChangePasswordInternal(currentPassword, newPassword, account);
                 }
                 finally
                 {
@@ -137,7 +139,7 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
                 _logger.LogDebug("save: start");
                 try
                 {
-                    userPrincipal.Save();
+                    account.Save();
                 }
                 finally
                 {
@@ -147,7 +149,7 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
 
             // Clear the "must change at next logon" flag only after a confirmed successful save
             if (_options.ClearMustChangePasswordFlag && mustChangeFlag)
-                ClearMustChangeFlag(userPrincipal);
+                ClearMustChangeFlag(account);
 
             _logger.LogInformation("Password changed successfully for user {Username}", username);
         }
@@ -334,7 +336,7 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
             return new PasswordStatus(false, ApiErrorCode.UserNotFound, null, false, ExpirySource.Unknown, null);
 
         var upn = user.UserPrincipalName ?? username;
-        if (!ValidateUserCredentials(upn, currentPassword, ctx))
+        if (!ValidateUserCredentials(upn, currentPassword, ctx.ValidateCredentials, WindowsDirectoryConnection.NetworkLogon))
             return new PasswordStatus(false, ApiErrorCode.InvalidCredentials, null, false, ExpirySource.Unknown, null);
 
         DateTimeOffset? expires = null;
@@ -369,19 +371,20 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
 
     // ─── Private helpers ──────────────────────────────────────────────────────
 
-    private bool ValidateUserCredentials(string upn, string currentPassword, PrincipalContext principalContext)
+    private delegate bool NetworkLogonCheck(string userName, string password, out int win32Error);
+
+    private bool ValidateUserCredentials(
+        string upn,
+        string currentPassword,
+        Func<string, string, bool> validateCredentials,
+        NetworkLogonCheck networkLogon)
     {
-        if (principalContext.ValidateCredentials(upn, currentPassword))
+        if (validateCredentials(upn, currentPassword))
             return true;
 
-        if (NativeMethods.LogonUser(upn, string.Empty, currentPassword,
-                NativeMethods.LogonTypes.Network, NativeMethods.LogonProviders.Default, out var token))
-        {
-            token.Dispose();
+        if (networkLogon(upn, currentPassword, out var errorCode))
             return true;
-        }
 
-        var errorCode = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
         _logger.LogDebug("ValidateUserCredentials Win32 error code: {ErrorCode}", errorCode);
 
         // These codes mean the password is correct but expired / must-change — allow the change to proceed
@@ -403,30 +406,27 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
     /// <c>GetAuthorizationGroups()</c>. Returns <c>null</c> when both fail; the evaluator
     /// then decides per <see cref="PasswordChangeOptions.AllowOnGroupCheckFailure"/>.
     /// </summary>
-    private List<string>? ReadGroupNames(UserPrincipal userPrincipal)
+    private List<string>? ReadGroupNames(IPasswordChangeAccount account)
     {
-        // Materialise inside each try: PrincipalSearchResult enumerates lazily and can throw then.
-        static List<string> Names(PrincipalSearchResult<Principal> groups) => groups.Select(g => g.Name).ToList();
-
         try
         {
-            return Names(userPrincipal.GetGroups());
+            return account.GetGroupNames().ToList();
         }
         catch (Exception ex)
         {
             _logger.LogWarning(new EventId(887), ex,
                 "GetGroups() failed for {User} — falling back to GetAuthorizationGroups()",
-                userPrincipal.UserPrincipalName);
+                account.UserPrincipalName);
         }
 
         try
         {
-            return Names(userPrincipal.GetAuthorizationGroups());
+            return account.GetAuthorizationGroupNames().ToList();
         }
         catch (Exception ex)
         {
             _logger.LogError(new EventId(888), ex,
-                "GetAuthorizationGroups() also failed for {User}", userPrincipal.UserPrincipalName);
+                "GetAuthorizationGroups() also failed for {User}", account.UserPrincipalName);
             return null;
         }
     }
@@ -435,33 +435,28 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
     /// The user's <c>pwdLastSet</c> for the minimum-age rule, or <c>null</c> when the
     /// must-change-at-next-logon flag is set.
     /// </summary>
-    private static DateTimeOffset? ReadPasswordLastSet(UserPrincipal userPrincipal) =>
-        userPrincipal.LastPasswordSet is { } lastSet ? new DateTimeOffset(lastSet.ToUniversalTime()) : null;
+    private static DateTimeOffset? ReadPasswordLastSet(IPasswordChangeAccount account) =>
+        account.LastPasswordSet is { } lastSet ? new DateTimeOffset(lastSet.ToUniversalTime()) : null;
 
-    private static bool IsMustChangePasswordFlagSet(UserPrincipal userPrincipal) =>
-        userPrincipal.LastPasswordSet == null;
+    private static bool IsMustChangePasswordFlagSet(IPasswordChangeAccount account) =>
+        account.LastPasswordSet == null;
 
-    private void ClearMustChangeFlag(UserPrincipal userPrincipal)
+    private void ClearMustChangeFlag(IPasswordChangeAccount account)
     {
-        var entry = (DirectoryEntry)userPrincipal.GetUnderlyingObject();
-        var prop  = entry.Properties["pwdLastSet"];
-
-        if (prop == null)
-        {
-            _logger.LogWarning("pwdLastSet property not found for user {User}", userPrincipal.SamAccountName);
-            return;
-        }
-
         try
         {
-            prop.Value = -1;
-            entry.CommitChanges();
-            _logger.LogInformation("Cleared must-change-password flag for user {User}", userPrincipal.SamAccountName);
+            if (!account.ClearMustChangeFlag())
+            {
+                _logger.LogWarning("pwdLastSet property not found for user {User}", account.SamAccountName);
+                return;
+            }
+
+            _logger.LogInformation("Cleared must-change-password flag for user {User}", account.SamAccountName);
         }
         catch (Exception ex)
         {
             // Non-fatal — password already changed. Log and continue so the user gets a success response.
-            _logger.LogError(ex, "Failed to clear must-change-password flag for user {User}", userPrincipal.SamAccountName);
+            _logger.LogError(ex, "Failed to clear must-change-password flag for user {User}", account.SamAccountName);
         }
     }
 
@@ -514,11 +509,11 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
         throw ex;
     }
 
-    private void ChangePasswordInternal(string currentPassword, string newPassword, AuthenticablePrincipal userPrincipal)
+    private void ChangePasswordInternal(string currentPassword, string newPassword, IPasswordChangeAccount account)
     {
         try
         {
-            userPrincipal.ChangePassword(currentPassword, newPassword);
+            account.ChangePassword(currentPassword, newPassword);
         }
         catch (System.Runtime.InteropServices.COMException comEx)
         {
@@ -532,7 +527,7 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
                     "AD rejected ChangePassword for {User} with HRESULT=0x{Hex:X8}; message={Message}. " +
                     "Treating as minimum-password-age violation. If this user IS allowed to change password, " +
                     "verify the service account has the 'Change Password' extended right.",
-                    userPrincipal.SamAccountName,
+                    account.SamAccountName,
                     comEx.HResult,
                     comEx.Message);
 
@@ -544,7 +539,7 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
             // Unclassified: log the chain and rethrow; the outer catch returns Generic.
             ExceptionChainLogger.LogExceptionChain(_logger, comEx,
                 "ChangePassword failed for {User} (HRESULT=0x{Hex:X8})",
-                userPrincipal.SamAccountName, comEx.HResult);
+                account.SamAccountName, comEx.HResult);
             throw;
         }
         catch (UnauthorizedAccessException uaEx)
@@ -555,7 +550,7 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
             ExceptionChainLogger.LogExceptionChain(_logger, uaEx,
                 "ChangePassword raised UnauthorizedAccessException for {User} HRESULT=0x{Hex:X8}; " +
                 "treating E_ACCESSDENIED as minimum-password-age violation, otherwise a permission issue.",
-                userPrincipal.SamAccountName,
+                account.SamAccountName,
                 uaEx.HResult);
 
             MapUnauthorizedAccess(uaEx);
@@ -563,67 +558,53 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
     }
 
     /// <summary>
-    /// Resolves a <see cref="UserPrincipal"/> by trying each attribute in
+    /// Resolves a user by trying each attribute in
     /// <see cref="PasswordChangeOptions.AllowedUsernameAttributes"/> in order.
     /// Falls back to the legacy <see cref="_idType"/> / <see cref="FixUsernameWithDomain"/> path
     /// when <see cref="PasswordChangeOptions.AllowedUsernameAttributes"/> is empty.
+    /// The Password Change looks up through its <see cref="IPasswordChangeSession"/>; the
+    /// other operations through a <see cref="PrincipalContext"/>.
     /// </summary>
-    private UserPrincipal? FindUser(PrincipalContext ctx, string input)
+    private T? FindUser<T>(string input, Func<IdentityType, string, T?> findByIdentity, Func<string, T?> findByMail)
+        where T : class
     {
         if (_options.AllowedUsernameAttributes.Length == 0)
-        {
-            var fixed_ = FixUsernameWithDomain(input);
-            return _contextFactory.FindUser(ctx, _idType, fixed_);
-        }
+            return findByIdentity(_idType, FixUsernameWithDomain(input));
 
         foreach (var attr in _options.AllowedUsernameAttributes)
         {
-            var user = TryFindByAttribute(ctx, attr.Trim().ToLowerInvariant(), input);
+            var user = attr.Trim().ToLowerInvariant() switch
+            {
+                "samaccountname" or "sam" => findByIdentity(IdentityType.SamAccountName, ToSamAccountName(input)),
+                "userprincipalname" or "upn" => findByIdentity(IdentityType.UserPrincipalName, ToUserPrincipalName(input)),
+                "mail" or "email" => findByMail(input),
+                _ => null,
+            };
             if (user != null) return user;
         }
 
         return null;
     }
 
-    private UserPrincipal? TryFindByAttribute(PrincipalContext ctx, string attr, string input)
-    {
-        return attr switch
-        {
-            "samaccountname" or "sam" => FindBySamAccountName(ctx, input),
-            "userprincipalname" or "upn" => FindByUserPrincipalName(ctx, input),
-            "mail" or "email" => FindByMail(ctx, input),
-            _ => null,
-        };
-    }
+    private UserPrincipal? FindUser(PrincipalContext ctx, string input) =>
+        FindUser(input,
+            (identityType, value) => _contextFactory.FindUser(ctx, identityType, value),
+            mail => WindowsDirectoryConnection.FindByMail(ctx, mail));
 
-    private UserPrincipal? FindBySamAccountName(PrincipalContext ctx, string input)
-    {
+    private static string ToSamAccountName(string input) =>
         // Strip domain prefix/suffix in all three common formats:
         //   DOMAIN\jdoe  → jdoe
         //   jdoe@corp.com → jdoe
         //   jdoe          → jdoe (unchanged)
-        var sam = input.Contains('\\') ? input[(input.IndexOf('\\') + 1)..] :
-                  input.Contains('@')  ? input[..input.IndexOf('@')]          :
-                  input;
-        return _contextFactory.FindUser(ctx, IdentityType.SamAccountName, sam);
-    }
+        input.Contains('\\') ? input[(input.IndexOf('\\') + 1)..] :
+        input.Contains('@')  ? input[..input.IndexOf('@')]          :
+        input;
 
-    private UserPrincipal? FindByUserPrincipalName(PrincipalContext ctx, string input)
-    {
+    private string ToUserPrincipalName(string input) =>
         // Append DefaultDomain when the caller supplied a bare username (no @).
-        var upn = !input.Contains('@') && !string.IsNullOrEmpty(_options.DefaultDomain)
+        !input.Contains('@') && !string.IsNullOrEmpty(_options.DefaultDomain)
             ? $"{input}@{_options.DefaultDomain}"
             : input;
-        return _contextFactory.FindUser(ctx, IdentityType.UserPrincipalName, upn);
-    }
-
-    private static UserPrincipal? FindByMail(PrincipalContext ctx, string mail)
-    {
-        // mail is not a native IdentityType — use query-by-example via PrincipalSearcher.
-        using var template = new UserPrincipal(ctx) { EmailAddress = mail };
-        using var searcher = new PrincipalSearcher(template);
-        return searcher.FindOne() as UserPrincipal;
-    }
 
     private void SetIdType()
     {
@@ -638,56 +619,21 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
         };
     }
 
-    private PrincipalContext AcquirePrincipalContext()
-    {
-        if (_options.UseAutomaticContext)
-        {
-            _logger.LogDebug("Acquiring domain context via AutomaticContext");
-            return _contextFactory.CreateDomainContext();
-        }
+    private PrincipalContext AcquirePrincipalContext() =>
+        WindowsDirectoryConnection.AcquirePrincipalContext(_contextFactory, _options, _logger);
 
-        var server = $"{_options.LdapHostnames.First()}:{_options.LdapPort}";
-        _logger.LogDebug("Acquiring domain context for {Server} (SSL={UseSsl})", server, _options.LdapUseSsl);
-
-        var contextOptions = _options.LdapUseSsl
-            ? ContextOptions.Negotiate | ContextOptions.SecureSocketLayer
-            : ContextOptions.Negotiate;
-
-        return _contextFactory.CreateDomainContext(
-            server: server,
-            container: null,
-            options: contextOptions,
-            username: _options.LdapUsername,
-            password: _options.LdapPassword);
-    }
-
-    private DirectoryEntry AcquireDomainEntry()
-    {
-        if (_options.UseAutomaticContext)
-            return Domain.GetCurrentDomain().GetDirectoryEntry();
-
-        var scheme   = _options.LdapUseSsl ? "LDAPS" : "LDAP";
-        var authType = _options.LdapUseSsl ? AuthenticationTypes.SecureSocketsLayer : AuthenticationTypes.Secure;
-        return new DirectoryEntry(
-            $"{scheme}://{_options.LdapHostnames.First()}:{_options.LdapPort}",
-            _options.LdapUsername,
-            _options.LdapPassword,
-            authType);
-    }
+    private DirectoryEntry AcquireDomainEntry() =>
+        WindowsDirectoryConnection.AcquireDomainEntry(_options);
 
     /// <summary>
     /// Reads the domain <c>minPwdAge</c> for the minimum-age rule. Returns <see cref="TimeSpan.Zero"/>
     /// when no minimum age is set or the read fails; AD still enforces it on the write.
     /// </summary>
-    private TimeSpan ReadMinimumPasswordAge()
+    private TimeSpan ReadMinimumPasswordAge(IPasswordChangeSession session)
     {
         try
         {
-            using var entry = AcquireDomainEntry();
-            var rawValue = entry.Properties["minPwdAge"].Value;
-
-            // minPwdAge is stored as a negative 100-nanosecond interval; 0 means no minimum age
-            return rawValue is long ticks ? TimeSpan.FromTicks(Math.Abs(ticks)) : TimeSpan.Zero;
+            return session.ReadMinimumPasswordAge();
         }
         catch (Exception ex)
         {

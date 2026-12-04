@@ -350,6 +350,8 @@ try
     {
         builder.Services.AddSingleton<PassReset.PasswordProvider.IPrincipalContextFactory,
                                       PassReset.PasswordProvider.DefaultPrincipalContextFactory>();
+        builder.Services.AddSingleton<PassReset.PasswordProvider.IPasswordChangeDirectory,
+                                      PassReset.PasswordProvider.PrincipalPasswordChangeDirectory>();
         builder.Services.AddSingleton<PassReset.PasswordProvider.PasswordChangeProvider>();
         adapterType = typeof(PassReset.PasswordProvider.PasswordChangeProvider);
         builder.Services.AddTransient<IEmailService, SmtpEmailService>();
