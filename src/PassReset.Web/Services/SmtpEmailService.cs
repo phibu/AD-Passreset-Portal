@@ -2,6 +2,7 @@ using MailKit.Net.Smtp;
 using MailKit.Security;
 using Microsoft.Extensions.Options;
 using MimeKit;
+using PassReset.Common;
 using PassReset.Web.Models;
 
 namespace PassReset.Web.Services;
@@ -88,7 +89,8 @@ internal sealed class SmtpEmailService : IEmailService
                 await client.SendAsync(message, cts.Token);
                 await client.DisconnectAsync(quit: true, cts.Token);
 
-                _logger.LogInformation("Email sent to {To} — subject: {Subject}", toAddress, subject);
+                _logger.LogInformation("Email sent to {To} — subject: {Subject}",
+                    LogSanitizer.ForLog(toAddress), LogSanitizer.ForLog(subject));
                 return; // Success — exit loop
             }
             catch (SmtpCommandException ex)

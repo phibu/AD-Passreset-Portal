@@ -713,17 +713,17 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
                 {
                     _logger.LogWarning(
                         "Ambiguous match: {Count} entries for {Attr}={Username}. Treating as not found.",
-                        response.Entries.Count, ldapAttr, username);
+                        response.Entries.Count, ldapAttr, LogSanitizer.ForLog(username));
                 }
             }
         }
         catch (Exception ex) when (ex is LdapException or DirectoryOperationException)
         {
-            _logger.LogWarning(ex, "GetUserPasswordStatusAsync: search failed for {Username}", username);
+            _logger.LogWarning(ex, "GetUserPasswordStatusAsync: search failed for {Username}", LogSanitizer.ForLog(username));
             return (ApiErrorCode.Generic, null);
         }
 
-        _logger.LogInformation("GetUserPasswordStatusAsync: user not found: {Username}", username);
+        _logger.LogInformation("GetUserPasswordStatusAsync: user not found: {Username}", LogSanitizer.ForLog(username));
         return (ApiErrorCode.UserNotFound, null);
     }
 
@@ -763,7 +763,7 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
             var userDn = resolved.Entry.DistinguishedName;
             if (!session.TryBindAsUser(userDn, currentPassword))
             {
-                _logger.LogInformation("GetUserPasswordStatusAsync: user-bind failed for {Username}", username);
+                _logger.LogInformation("GetUserPasswordStatusAsync: user-bind failed for {Username}", LogSanitizer.ForLog(username));
                 return new PasswordStatus(false, ApiErrorCode.InvalidCredentials, null, false, ExpirySource.Unknown, null);
             }
 
