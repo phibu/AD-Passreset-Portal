@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
 using PassReset.PasswordProvider;
 
 namespace PassReset.Tests.Windows.PasswordProvider;
@@ -37,14 +39,14 @@ public class AdsiLargeIntegerTests
         var value = Activator.CreateInstance(comType)!;
         try
         {
-            comType.InvokeMember("HighPart", System.Reflection.BindingFlags.SetProperty, null, value, [-202]);
-            comType.InvokeMember("LowPart", System.Reflection.BindingFlags.SetProperty, null, value, [-711573504]);
+            comType.InvokeMember("HighPart", BindingFlags.SetProperty, null, value, [-202]);
+            comType.InvokeMember("LowPart", BindingFlags.SetProperty, null, value, [-711573504]);
 
             Assert.Equal(OneDayRaw, AdsiLargeInteger.ToInt64(value));
         }
         finally
         {
-            System.Runtime.InteropServices.Marshal.ReleaseComObject(value);
+            Marshal.ReleaseComObject(value);
         }
     }
 
@@ -65,6 +67,22 @@ public class AdsiLargeIntegerTests
     {
         // A silent fallback for an unknown shape is how #140 stayed hidden.
         Assert.Throws<InvalidCastException>(() => AdsiLargeInteger.ToInt64("not a large integer"));
+    }
+
+    [Fact]
+    public void UnknownComShape_Throws()
+    {
+        // IDispatch reports a missing member as COMException DISP_E_UNKNOWNNAME, not MissingMethodException.
+        var comType = Type.GetTypeFromProgID("Scripting.Dictionary", throwOnError: true)!;
+        var value = Activator.CreateInstance(comType)!;
+        try
+        {
+            Assert.Throws<InvalidCastException>(() => AdsiLargeInteger.ToInt64(value));
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(value);
+        }
     }
 
     [Fact]
