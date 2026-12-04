@@ -11,11 +11,12 @@ namespace PassReset.Tests.Contracts;
 /// <see cref="SeedUser"/> fixture that is constructed fresh for each test.
 /// </summary>
 /// <remarks>
-/// Additional scenarios intentionally NOT enforced here — they are covered by each
-/// provider's implementation-specific test suite because the fixture cost of encoding
-/// them in the contract (AD group membership synthesis, disabled-account flags, pwdLastSet
-/// arithmetic) outweighs the parity value:
+/// Fixtures: <c>LdapPasswordChangeProviderContractTests</c> (LDAP adapter over <c>FakeLdapSession</c>)
+/// and, in <c>PassReset.Tests.Windows</c>, <c>PasswordChangeProviderContractTests</c> (Windows
+/// adapter over <c>FakePasswordChangeDirectory</c>).
+/// Additional scenarios intentionally NOT enforced here — they are covered elsewhere:
 ///   AllowedGroup miss -> ChangeNotPermitted       (see AccountEligibilityTests: the rules are provider-neutral)
+///   Group read failure -> AllowOnGroupCheckFailure (per adapter: LDAP and Windows adapter tests)
 ///   Disabled account -> ChangeNotPermitted        (provider-specific)
 ///   Portal lockout   -> PortalLockout             (LockoutPasswordChangeProvider decorator)
 /// </remarks>

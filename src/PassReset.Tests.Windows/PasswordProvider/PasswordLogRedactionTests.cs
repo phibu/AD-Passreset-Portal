@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.DirectoryServices.AccountManagement;
+using System.Runtime.InteropServices;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -8,7 +10,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using PassReset.Common;
+using PassReset.Common.ChangeEligibility;
 using PassReset.PasswordProvider;
+using PassReset.Tests.Windows.Fakes;
 using PassReset.Tests.Windows.Infrastructure;
 using PassReset.Web.Models;
 using Serilog;
@@ -24,23 +28,17 @@ namespace PassReset.Tests.Windows.PasswordProvider;
 /// disclosure threat tracked as T-07-01.
 ///
 /// <para>
-/// <b>Coverage gap (documented, accepted for phase 07):</b> these tests exercise
-/// the <c>FakeInvalidCredsProvider</c> stub and the end-to-end debug provider —
-/// they do NOT drive the real <c>PasswordChangeProvider</c> catch blocks at
-/// <c>ChangePasswordInternal</c> lines 485 / 505 / 515, <c>ValidateUserCredentials</c>
-/// line 345, <c>ClearMustChangeFlag</c> line 466, or <c>ReadGroupNames</c>
-/// that actually call <see cref="ExceptionChainLogger.LogExceptionChain"/>.
-/// Driving those paths requires either a live <c>UserPrincipal</c> (impossible
-/// without a domain controller) or refactoring <c>PasswordChangeProvider</c> to
-/// allow fault injection via a swappable AD abstraction — significant rework
-/// beyond phase 07 scope. The redaction safety of those sites rests on two
-/// facts: (a) none of the real catch-block templates pass <c>currentPassword</c>
-/// or <c>newPassword</c> as template arguments (verified by code review
-/// WR-01/WR-02 deep-review pass), and (b)
-/// <see cref="ExceptionChainLogger_CapturesInnerExceptionMessages_AcceptedRisk"/>
-/// directly exercises the helper those sites invoke. Any future redaction layer
-/// should hook <see cref="ExceptionChainLogger"/> centrally rather than relying
-/// on call-site discipline.
+/// <b>Coverage:</b> <see cref="WindowsAdapter_DoesNotLogPlaintext_OnEveryChangePathLogSite"/>
+/// drives the real <c>PasswordChangeProvider</c> change path through the
+/// <see cref="IPasswordChangeDirectory"/> seam (#130), so the log sites in
+/// <c>ValidateUserCredentials</c>, <c>ReadGroupNames</c>, <c>ChangePasswordInternal</c>,
+/// <c>ClearMustChangeFlag</c> and the <c>PerformPasswordChangeAsync</c> catch blocks are covered.
+/// <b>Remaining gap (accepted):</b> the exception messages in those tests come from the fake;
+/// a real directory exception message is not under our control.
+/// <see cref="ExceptionChainLogger_CapturesInnerExceptionMessages_AcceptedRisk"/> records that
+/// risk. The status and email paths, which do not use the seam, are also not covered here.
+/// Any future redaction layer should hook <see cref="ExceptionChainLogger"/> centrally rather
+/// than relying on call-site discipline.
 /// </para>
 /// </summary>
 public sealed class PasswordLogRedactionTests
@@ -133,6 +131,69 @@ public sealed class PasswordLogRedactionTests
             await lockout.PerformPasswordChangeAsync("alice", CurrentSentinel, NewSentinel);
         }
 
+        AssertNoSentinels(sink);
+    }
+
+    /// <summary>
+    /// Drives the real Windows adapter through a <see cref="FakePasswordChangeDirectory"/> into each
+    /// logging site of the change path: the failed credential check, both failed group reads, the
+    /// <see cref="PasswordException"/> catch, the classified and unclassified COM errors, the
+    /// <see cref="UnauthorizedAccessException"/> catch, and the must-change flag clear on success.
+    /// </summary>
+    [Fact]
+    public async Task WindowsAdapter_DoesNotLogPlaintext_OnEveryChangePathLogSite()
+    {
+        var (sink, seri) = BuildSink();
+        using var factory = new SerilogLoggerFactory(seri, dispose: true);
+
+        var directory = new FakePasswordChangeDirectory();
+        FakeAccount Seed(string name) => directory.AddAccount(name, $"{name}@corp.example.com", CurrentSentinel);
+
+        const int ErrorDsConstraintViolation = unchecked((int)0x8007202F); // classified: too recent
+        const int ErrorDsServerDown = unchecked((int)0x8007203A);          // unclassified: Generic
+
+        var groupFail = Seed("groupfail");
+        groupFail.GetGroupsFails = true;
+        groupFail.GetAuthorizationGroupsFails = true;
+        Seed("tooRecent").ChangePasswordFailure = new COMException("constraint violation (fake)", ErrorDsConstraintViolation);
+        Seed("comFault").ChangePasswordFailure = new COMException("server down (fake)", ErrorDsServerDown);
+        Seed("denied").ChangePasswordFailure = new UnauthorizedAccessException("access denied (fake)");
+        var mustChange = Seed("mustChange");
+        mustChange.LastPasswordSet = null;
+        mustChange.CorrectPasswordLogonError = FakeAccount.ErrorPasswordMustChange;
+        Seed("reuse");
+
+        var opts = Options.Create(new PasswordChangeOptions
+        {
+            AllowedUsernameAttributes = new[] { "samaccountname" },
+            RestrictedAdGroups = new() { "Domain Admins" },
+        });
+        var provider = new PasswordChangeProvider(
+            factory.CreateLogger<PasswordChangeProvider>(),
+            opts,
+            Substitute.For<IPrincipalContextFactory>(),
+            directory,
+            new AccountEligibility(opts, factory.CreateLogger<AccountEligibility>()));
+
+        Assert.Equal(ApiErrorCode.InvalidCredentials,
+            (await provider.PerformPasswordChangeAsync("groupfail", NewSentinel, CurrentSentinel))?.ErrorCode);
+        Assert.Equal(ApiErrorCode.ChangeNotPermitted,
+            (await provider.PerformPasswordChangeAsync("groupfail", CurrentSentinel, NewSentinel))?.ErrorCode);
+        Assert.Equal(ApiErrorCode.PasswordTooRecentlyChanged,
+            (await provider.PerformPasswordChangeAsync("tooRecent", CurrentSentinel, NewSentinel))?.ErrorCode);
+        Assert.Equal(ApiErrorCode.Generic,
+            (await provider.PerformPasswordChangeAsync("comFault", CurrentSentinel, NewSentinel))?.ErrorCode);
+        Assert.Equal(ApiErrorCode.PasswordTooRecentlyChanged,
+            (await provider.PerformPasswordChangeAsync("denied", CurrentSentinel, NewSentinel))?.ErrorCode);
+        Assert.Equal(ApiErrorCode.ComplexPassword,
+            (await provider.PerformPasswordChangeAsync("reuse", CurrentSentinel, CurrentSentinel))?.ErrorCode);
+        Assert.Null(await provider.PerformPasswordChangeAsync("mustChange", CurrentSentinel, NewSentinel));
+        Assert.True(mustChange.MustChangeFlagCleared);
+
+        // Positive control: the catch blocks logged their exceptions, so the sites really ran.
+        Assert.Contains(sink.Events, e => e.Exception is PasswordException);
+        Assert.Contains(sink.Events, e => e.Exception is COMException);
+        Assert.Contains(sink.Events, e => e.Exception is UnauthorizedAccessException);
         AssertNoSentinels(sink);
     }
 
