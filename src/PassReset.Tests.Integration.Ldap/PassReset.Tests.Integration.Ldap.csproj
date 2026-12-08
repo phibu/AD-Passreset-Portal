@@ -14,7 +14,7 @@
   <ItemGroup>
     <!-- Versions pinned to match PassReset.Tests.csproj. -->
     <PackageReference Include="xunit.v3" Version="4.0.3" />
-    <PackageReference Include="Microsoft.Extensions.Options" Version="10.0.*" />
+    <PackageReference Include="Microsoft.Extensions.Options" Version="11.0.*" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.*" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.*" />
     <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.*" />
