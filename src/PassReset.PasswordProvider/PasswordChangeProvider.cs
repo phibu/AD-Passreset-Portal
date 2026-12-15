@@ -4,6 +4,9 @@ using System.Diagnostics;
 using System.DirectoryServices;
 using System.DirectoryServices.AccountManagement;
 using System.DirectoryServices.ActiveDirectory;
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using PassReset.Common;
 
 namespace PassReset.PasswordProvider;
@@ -294,13 +297,15 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
     public TimeSpan GetDomainMaxPasswordAge()
     {
         using var entry = AcquireDomainEntry();
-        var rawValue = entry.Properties["maxPwdAge"].Value;
+        return DecodeDomainMaxPasswordAge(entry.Properties["maxPwdAge"].Value);
+    }
 
+    internal static TimeSpan DecodeDomainMaxPasswordAge(object? value)
+    {
         // maxPwdAge is a negative 100-nanosecond interval; 0 means no expiry policy
-        if (rawValue is long ticks && ticks != 0)
-            return TimeSpan.FromTicks(Math.Abs(ticks));
-
-        return TimeSpan.MaxValue;
+        if (value is null) return TimeSpan.MaxValue;
+        var ticks = ConvertAdLargeInteger(value);
+        return ticks is 0 or long.MinValue ? TimeSpan.MaxValue : TimeSpan.FromTicks(Math.Abs(ticks));
     }
 
     /// <inheritdoc />
@@ -314,19 +319,9 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
             var pwdProps   = Convert.ToInt64(entry.Properties["pwdProperties"].Value ?? 0L);
             var historyLen = (int)(entry.Properties["pwdHistoryLength"].Value ?? 0);
 
-            // Same shape as maxPwdAge — System.DirectoryServices yields a long for these
-            // attributes (negative 100-nanosecond intervals).
-            var minAgeTicks = entry.Properties["minPwdAge"].Value is long min ? Math.Abs(min) : 0L;
-            var maxAgeTicks = entry.Properties["maxPwdAge"].Value is long max ? Math.Abs(max) : 0L;
-
-            const bool DOMAIN_PASSWORD_COMPLEX = true; // for readability
-            var requiresComplexity = (pwdProps & 0x1L) != 0L && DOMAIN_PASSWORD_COMPLEX;
-
-            var minAgeDays = (int)TimeSpan.FromTicks(minAgeTicks).TotalDays;
-            var maxAgeDays = (int)TimeSpan.FromTicks(maxAgeTicks).TotalDays;
-
             return Task.FromResult<PasswordPolicy?>(
-                new PasswordPolicy(minLen, requiresComplexity, historyLen, minAgeDays, maxAgeDays));
+                DecodeDomainPasswordPolicy(minLen, pwdProps, historyLen,
+                    entry.Properties["minPwdAge"].Value, entry.Properties["maxPwdAge"].Value));
         }
         catch (Exception ex)
         {
@@ -335,11 +330,40 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
         }
     }
 
+    internal static PasswordPolicy DecodeDomainPasswordPolicy(
+        int minLength, long pwdProperties, int historyLength, object? minAge, object? maxAge)
+    {
+        static int AgeDays(object? value, bool isMaximum)
+        {
+            if (value is null) return 0;
+            var ticks = ConvertAdLargeInteger(value);
+            if (isMaximum && ticks == long.MinValue) return 0;
+            return (int)(Math.Abs(ticks) / TimeSpan.TicksPerDay);
+        }
+
+        return new PasswordPolicy(minLength, (pwdProperties & 0x1L) != 0, historyLength,
+            AgeDays(minAge, false), AgeDays(maxAge, true));
+    }
+
     internal static (DateTimeOffset? Expires, bool NeverExpires) DecodeExpiry(long raw)
     {
         if (raw == 0 || raw == long.MaxValue) return (null, true);
         try { return (DateTimeOffset.FromFileTime(raw), false); }
         catch (ArgumentOutOfRangeException) { return (null, false); }
+    }
+
+    internal static long ConvertAdLargeInteger(object value)
+    {
+        if (value is IConvertible)
+            return Convert.ToInt64(value, CultureInfo.InvariantCulture);
+
+        var type = value.GetType();
+        if (type.InvokeMember("HighPart", BindingFlags.GetProperty, null, value, null) is not int high ||
+            type.InvokeMember("LowPart", BindingFlags.GetProperty, null, value, null) is not int low)
+            throw new InvalidCastException("AD large integer parts must be 32-bit integers.");
+
+        // LowPart is signed by ADSI but represents the low 32 bits of the value.
+        return ((long)high << 32) | (uint)low;
     }
 
     /// <inheritdoc />
@@ -365,12 +389,13 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
             var val = entry.Properties["msDS-UserPasswordExpiryTimeComputed"].Value;
             if (val is not null)
             {
-                var raw = Convert.ToInt64(val, System.Globalization.CultureInfo.InvariantCulture);
+                var raw = ConvertAdLargeInteger(val);
                 (expires, never) = DecodeExpiry(raw);
                 source = ExpirySource.Resolved;
             }
         }
-        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or System.DirectoryServices.DirectoryServicesCOMException)
+        catch (Exception ex) when (ex is COMException or InvalidCastException or FormatException
+            or OverflowException or MissingMemberException or TargetInvocationException)
         {
             _logger.LogWarning(ex, "GetUserPasswordStatusAsync: per-user expiry read failed; degrading to domain default");
             source = ExpirySource.DomainDefault;
