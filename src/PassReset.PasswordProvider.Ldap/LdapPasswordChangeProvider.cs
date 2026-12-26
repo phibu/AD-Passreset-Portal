@@ -316,15 +316,55 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
     }
 
     /// <summary>
-    /// Reads the domain <c>minPwdAge</c> from the rootDSE entry for the minimum-age rule.
+    /// Reads the domain <c>minPwdAge</c> from the domain root for the minimum-age rule.
     /// Returns <see cref="TimeSpan.Zero"/> when the value is missing or unreadable.
     /// </summary>
-    private static TimeSpan ReadMinimumPasswordAge(ILdapSession session)
+    private TimeSpan ReadMinimumPasswordAge(ILdapSession session)
     {
-        var rootDse = session.RootDse;
-        if (rootDse is null) return TimeSpan.Zero;
+        var domainRoot = ReadDomainRoot(session, LdapAttributeNames.MinPwdAge);
+        if (domainRoot is null) return TimeSpan.Zero;
 
-        return AdInterval.Parse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MinPwdAge)) ?? TimeSpan.Zero;
+        return AdInterval.Parse(GetFirstStringValueOrNull(domainRoot, LdapAttributeNames.MinPwdAge)) ?? TimeSpan.Zero;
+    }
+
+    /// <summary>
+    /// Reads attributes of the domain root, the <c>domainDNS</c> object at <c>defaultNamingContext</c>.
+    /// AD keeps the domain password policy there; the rootDSE does not return it (issue #143).
+    /// </summary>
+    /// <param name="session">A session bound as the service account.</param>
+    /// <param name="attributes">The attributes to request.</param>
+    /// <returns>The entry, or <see langword="null"/> when the read fails. Never throws.</returns>
+    private SearchResultEntry? ReadDomainRoot(ILdapSession session, params string[] attributes)
+    {
+        try
+        {
+            var rootDse = session.RootDse;
+            if (rootDse is null) return null;   // LdapSession logged the cause
+
+            var domainDn = GetFirstStringValueOrNull(rootDse, LdapAttributeNames.DefaultNamingContext);
+            if (string.IsNullOrWhiteSpace(domainDn))
+            {
+                _logger.LogWarning("The rootDSE has no defaultNamingContext; cannot read the domain password policy");
+                return null;
+            }
+
+            var response = session.Search(new SearchRequest(
+                distinguishedName: domainDn,
+                ldapFilter: "(objectClass=domainDNS)",
+                searchScope: SearchScope.Base,
+                attributeList: attributes));
+            if (response.Entries.Count > 0) return response.Entries[0];
+
+            _logger.LogWarning(
+                "Domain root {DomainDn} not returned; verify the service account has read access to it", domainDn);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            // Any failure: each caller has a safe fallback, and AD enforces its policy on the write.
+            _logger.LogWarning(ex, "Domain root read failed; cannot read the domain password policy");
+            return null;
+        }
     }
 
     /// <summary>
@@ -534,9 +574,9 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
     }
 
     /// <summary>
-    /// Reads <c>maxPwdAge</c> from the rootDSE. AD stores this as a negative 100-ns interval
+    /// Reads <c>maxPwdAge</c> from the domain root. AD stores this as a negative 100-ns interval
     /// (e.g. <c>-77760000000000</c> = 90 days). Returns <see cref="TimeSpan.MaxValue"/> when the
-    /// domain has no expiry policy (value is 0 or "never") or rootDSE is unavailable.
+    /// domain has no expiry policy (value is 0 or "never") or the domain root is unavailable.
     /// </summary>
     public TimeSpan GetDomainMaxPasswordAge()
     {
@@ -550,11 +590,11 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
                 return TimeSpan.MaxValue;
             }
 
-            var rootDse = session.RootDse;
-            if (rootDse is null) return TimeSpan.MaxValue;
+            var domainRoot = ReadDomainRoot(session, LdapAttributeNames.MaxPwdAge);
+            if (domainRoot is null) return TimeSpan.MaxValue;
 
             // Missing or 0 means no expiry policy; "never" already arrives as TimeSpan.MaxValue.
-            var maxAge = AdInterval.Parse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MaxPwdAge));
+            var maxAge = AdInterval.Parse(GetFirstStringValueOrNull(domainRoot, LdapAttributeNames.MaxPwdAge));
             return maxAge is { } age && age != TimeSpan.Zero ? age : TimeSpan.MaxValue;
         }
         catch (Exception ex) when (ex is LdapException or DirectoryOperationException)
@@ -565,12 +605,10 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
     }
 
     /// <summary>
-    /// Reads the effective default-domain password policy: <c>minPwdLength</c>, <c>minPwdAge</c>,
-    /// <c>maxPwdAge</c> from the rootDSE, plus <c>RequiresComplexity</c> and <c>HistoryLength</c>
-    /// from the domain-root <c>domainDNS</c> object's <c>pwdProperties</c> bitmask (bit 0x1) and
-    /// <c>pwdHistoryLength</c> via a Base-scope search on <c>defaultNamingContext</c> (STAB-021).
-    /// The domain-root read is best-effort — any failure degrades complexity/history to
-    /// <c>false</c> / <c>0</c>. Fine-grained password policies (PSOs) remain out of scope.
+    /// Reads the effective default-domain password policy from the domain root: <c>minPwdLength</c>,
+    /// <c>minPwdAge</c>, <c>maxPwdAge</c>, <c>pwdHistoryLength</c>, and complexity from the
+    /// <c>pwdProperties</c> bitmask (bit 0x1). A missing attribute reports <c>false</c> / <c>0</c>.
+    /// Fine-grained password policies (PSOs) remain out of scope.
     /// Returns <c>null</c> on bind/lookup failure — never throws.
     /// </summary>
     public Task<PasswordPolicy?> GetEffectivePasswordPolicyAsync()
@@ -585,59 +623,30 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
                 return Task.FromResult<PasswordPolicy?>(null);
             }
 
-            var rootDse = session.RootDse;
-            if (rootDse is null) return Task.FromResult<PasswordPolicy?>(null);
+            var domainRoot = ReadDomainRoot(session,
+                LdapAttributeNames.MinPwdLength,
+                LdapAttributeNames.MinPwdAge,
+                LdapAttributeNames.MaxPwdAge,
+                LdapAttributeNames.PwdProperties,
+                LdapAttributeNames.PwdHistoryLength);
 
-            int minLen = 0;
-            if (rootDse.Attributes.Contains(LdapAttributeNames.MinPwdLength) &&
-                int.TryParse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MinPwdLength), out var lenParsed))
-                minLen = lenParsed;
+            // Null, not an all-zero policy: PasswordPolicyCache retries null after 60 seconds but
+            // keeps a policy for 1 hour.
+            if (domainRoot is null) return Task.FromResult<PasswordPolicy?>(null);
+
+            // TryParse leaves 0 when the attribute is missing.
+            _ = int.TryParse(GetFirstStringValueOrNull(domainRoot, LdapAttributeNames.MinPwdLength), out var minLength);
+            _ = int.TryParse(GetFirstStringValueOrNull(domainRoot, LdapAttributeNames.PwdHistoryLength), out var historyLength);
+            _ = long.TryParse(GetFirstStringValueOrNull(domainRoot, LdapAttributeNames.PwdProperties), out var pwdProperties);
+            var requiresComplexity = (pwdProperties & 0x1) != 0; // DOMAIN_PASSWORD_COMPLEX
 
             var minAgeDays = AdInterval.ToPolicyDays(
-                AdInterval.Parse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MinPwdAge)));
+                AdInterval.Parse(GetFirstStringValueOrNull(domainRoot, LdapAttributeNames.MinPwdAge)));
             var maxAgeDays = AdInterval.ToPolicyDays(
-                AdInterval.Parse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MaxPwdAge)));
-
-            // STAB-021: complexity + history live on the domain-root domainDNS object
-            // (pwdProperties bitmask, pwdHistoryLength), not on rootDSE. Best-effort:
-            // any failure degrades to false/0 so this method never throws.
-            bool requiresComplexity = false;
-            int historyLength = 0;
-            var domainDn = GetFirstStringValueOrNull(rootDse, LdapAttributeNames.DefaultNamingContext);
-            if (!string.IsNullOrWhiteSpace(domainDn))
-            {
-                try
-                {
-                    var rootReq = new SearchRequest(
-                        distinguishedName: domainDn,
-                        ldapFilter: "(objectClass=domainDNS)",
-                        searchScope: SearchScope.Base,
-                        attributeList: new[]
-                        {
-                            LdapAttributeNames.PwdProperties,
-                            LdapAttributeNames.PwdHistoryLength,
-                        });
-                    var rootResp = session.Search(rootReq);
-                    if (rootResp.Entries.Count > 0)
-                    {
-                        var domainEntry = rootResp.Entries[0];
-                        if (long.TryParse(GetFirstStringValueOrNull(domainEntry, LdapAttributeNames.PwdProperties), out var pwdProps))
-                            requiresComplexity = (pwdProps & 0x1) != 0; // DOMAIN_PASSWORD_COMPLEX
-                        if (int.TryParse(GetFirstStringValueOrNull(domainEntry, LdapAttributeNames.PwdHistoryLength), out var hist))
-                            historyLength = hist;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    // Degrade on ANY failure (directory error, unexpected protocol state):
-                    // the policy panel must still render with minLen/age, and this method
-                    // must never throw. Complexity/history simply fall back to false/0.
-                    _logger.LogWarning(ex, "Domain-root pwdProperties/pwdHistoryLength read failed; reporting complexity=false history=0");
-                }
-            }
+                AdInterval.Parse(GetFirstStringValueOrNull(domainRoot, LdapAttributeNames.MaxPwdAge)));
 
             return Task.FromResult<PasswordPolicy?>(
-                new PasswordPolicy(minLen, requiresComplexity, historyLength, minAgeDays, maxAgeDays));
+                new PasswordPolicy(minLength, requiresComplexity, historyLength, minAgeDays, maxAgeDays));
         }
         catch (Exception ex) when (ex is LdapException or DirectoryOperationException)
         {
