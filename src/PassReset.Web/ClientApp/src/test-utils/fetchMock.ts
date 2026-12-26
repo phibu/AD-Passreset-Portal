@@ -55,6 +55,10 @@ export function mockFetchAlways(body: unknown, init: MockInit = {}) {
  * unmatched URLs so that incidental fetches (e.g. debounced HIBP breach
  * check via useHibpCheck) do not consume the primary test mock under CI-
  * specific timing (see commit history: 2026-04-20 CI race).
+ *
+ * Like the real fetch, a call whose signal is already aborted rejects and sends
+ * nothing, so it is not recorded in `fn.mock.calls`. An unmounted form from an
+ * earlier test can still reach fetch this way, once its pending hash resolves.
  */
 export function mockFetchByUrl(
   routes: Record<string, { body: unknown; init?: MockInit }>,
@@ -76,6 +80,9 @@ export function mockFetchByUrl(
     }
     return buildResponse(fallbackBody, fallbackInit);
   });
-  vi.stubGlobal('fetch', fn);
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    return fn(input, init);
+  });
   return fn;
 }
