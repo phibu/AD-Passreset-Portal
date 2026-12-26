@@ -37,6 +37,20 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    # Stay on the .NET 10 LTS line while the app targets net10.0. The Serilog
+    # integration packages follow the Microsoft.Extensions major version.
+    # Revisit when the target framework changes.
+    ignore:
+      - dependency-name: "Microsoft.Extensions.*"
+        versions: ["11.*"]
+      - dependency-name: "Microsoft.AspNetCore.*"
+        versions: ["11.*"]
+      - dependency-name: "System.DirectoryServices*"
+        versions: ["11.*"]
+      - dependency-name: "Serilog.AspNetCore"
+        versions: ["11.*"]
+      - dependency-name: "Serilog.Extensions.Logging"
+        versions: ["11.*"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
