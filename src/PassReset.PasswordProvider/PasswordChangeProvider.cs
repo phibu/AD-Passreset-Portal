@@ -278,13 +278,20 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
     public TimeSpan GetDomainMaxPasswordAge()
     {
         using var entry = AcquireDomainEntry();
-        var rawValue = entry.Properties["maxPwdAge"].Value;
+        TimeSpan? maxAge;
+        try
+        {
+            maxAge = AdsiLargeInteger.ReadInterval(entry, "maxPwdAge");
+        }
+        catch (InvalidCastException ex)
+        {
+            // GetUserPasswordStatusAsync calls this outside a catch; services never throw.
+            _logger.LogWarning(ex, "maxPwdAge has an unexpected value shape; treating it as no expiry policy");
+            return TimeSpan.MaxValue;
+        }
 
-        // maxPwdAge is a negative 100-nanosecond interval; 0 means no expiry policy
-        if (rawValue is long ticks && ticks != 0)
-            return TimeSpan.FromTicks(Math.Abs(ticks));
-
-        return TimeSpan.MaxValue;
+        // Missing or 0 means no expiry policy; "never" already arrives as TimeSpan.MaxValue.
+        return maxAge is { } age && age != TimeSpan.Zero ? age : TimeSpan.MaxValue;
     }
 
     /// <inheritdoc />
@@ -298,16 +305,12 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
             var pwdProps   = Convert.ToInt64(entry.Properties["pwdProperties"].Value ?? 0L);
             var historyLen = (int)(entry.Properties["pwdHistoryLength"].Value ?? 0);
 
-            // Same shape as maxPwdAge — System.DirectoryServices yields a long for these
-            // attributes (negative 100-nanosecond intervals).
-            var minAgeTicks = entry.Properties["minPwdAge"].Value is long min ? Math.Abs(min) : 0L;
-            var maxAgeTicks = entry.Properties["maxPwdAge"].Value is long max ? Math.Abs(max) : 0L;
+            // PasswordPolicy uses 0 for "no policy", which includes the AD "never" value.
+            var minAgeDays = ToPolicyDays(AdsiLargeInteger.ReadInterval(entry, "minPwdAge"));
+            var maxAgeDays = ToPolicyDays(AdsiLargeInteger.ReadInterval(entry, "maxPwdAge"));
 
             const bool DOMAIN_PASSWORD_COMPLEX = true; // for readability
             var requiresComplexity = (pwdProps & 0x1L) != 0L && DOMAIN_PASSWORD_COMPLEX;
-
-            var minAgeDays = (int)TimeSpan.FromTicks(minAgeTicks).TotalDays;
-            var maxAgeDays = (int)TimeSpan.FromTicks(maxAgeTicks).TotalDays;
 
             return Task.FromResult<PasswordPolicy?>(
                 new PasswordPolicy(minLen, requiresComplexity, historyLen, minAgeDays, maxAgeDays));
@@ -318,6 +321,9 @@ public sealed class PasswordChangeProvider : IPasswordChanger, IPasswordStatusRe
             return Task.FromResult<PasswordPolicy?>(null);
         }
     }
+
+    private static int ToPolicyDays(TimeSpan? interval) =>
+        interval is { } value && value != TimeSpan.MaxValue ? (int)value.TotalDays : 0;
 
     internal static (DateTimeOffset? Expires, bool NeverExpires) DecodeExpiry(long raw)
     {
