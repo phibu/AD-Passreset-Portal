@@ -681,6 +681,68 @@ public class LdapPasswordChangeProviderTests
         Assert.Equal(42, policy.MaxAgeDays);
     }
 
+    // AD's "never" value for minPwdAge/maxPwdAge (0x8000000000000000). Math.Abs overflows on it (issue #142).
+    private static readonly string NeverInterval = long.MinValue.ToString();
+
+    [Fact]
+    public void GetDomainMaxPasswordAge_Never_ReturnsMaxValue()
+    {
+        var (sut, fake) = Build();
+        fake.RootDse = MakeEntry("", (LdapAttributeNames.MaxPwdAge, NeverInterval));
+
+        Assert.Equal(TimeSpan.MaxValue, sut.GetDomainMaxPasswordAge());
+    }
+
+    [Fact]
+    public void GetDomainMaxPasswordAge_Zero_ReturnsMaxValue()
+    {
+        var (sut, fake) = Build();
+        fake.RootDse = MakeEntry("", (LdapAttributeNames.MaxPwdAge, "0"));
+
+        Assert.Equal(TimeSpan.MaxValue, sut.GetDomainMaxPasswordAge());
+    }
+
+    [Fact]
+    public async Task GetEffectivePasswordPolicyAsync_NeverAges_ReportsZeroDays()
+    {
+        var (sut, fake) = Build();
+        fake.RootDse = MakeEntry("",
+            (LdapAttributeNames.MinPwdLength, "8"),
+            (LdapAttributeNames.MinPwdAge, NeverInterval),
+            (LdapAttributeNames.MaxPwdAge, NeverInterval));
+
+        var policy = await sut.GetEffectivePasswordPolicyAsync();
+
+        Assert.NotNull(policy);
+        Assert.Equal(8, policy!.MinLength);
+        Assert.Equal(0, policy.MinAgeDays);
+        Assert.Equal(0, policy.MaxAgeDays);
+    }
+
+    [Fact]
+    public async Task PerformPasswordChangeAsync_MinPwdAgeNever_BlocksWithoutThrowing()
+    {
+        var (sut, fake) = Build(new PasswordChangeOptions
+        {
+            AllowedUsernameAttributes = new[] { "samaccountname" },
+            EnforceMinimumPasswordAge = true,
+            BaseDn = "DC=corp,DC=example,DC=com",
+        });
+        fake.OnSearch(
+            "(sAMAccountName=alice)",
+            MakeResponse(MakeEntry("CN=Alice,OU=Users,DC=corp,DC=example,DC=com")));
+        fake.OnSearch(
+            "(objectClass=user)",
+            MakeResponse(MakeEntry("CN=Alice,OU=Users,DC=corp,DC=example,DC=com",
+                (LdapAttributeNames.PwdLastSet, DateTime.UtcNow.AddDays(-400).ToFileTimeUtc().ToString()))));
+        fake.RootDse = MakeEntry("", (LdapAttributeNames.MinPwdAge, NeverInterval));
+
+        var result = await sut.PerformPasswordChangeAsync("alice", "OldPass1!", "NewPass1!");
+
+        Assert.Equal(ApiErrorCode.PasswordTooRecentlyChanged, result?.ErrorCode);
+        Assert.Equal(0, fake.ModifyCallCount);
+    }
+
     [Fact]
     public async Task GetEffectivePasswordPolicyAsync_NoRootDse_ReturnsNull()
     {

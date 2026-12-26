@@ -322,12 +322,9 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
     private static TimeSpan ReadMinimumPasswordAge(ILdapSession session)
     {
         var rootDse = session.RootDse;
-        if (rootDse is null
-            || !long.TryParse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MinPwdAge), out var minPwdAgeRaw))
-            return TimeSpan.Zero;
+        if (rootDse is null) return TimeSpan.Zero;
 
-        // AD stores minPwdAge as a negative 100-ns interval (e.g. -864000000000 == 1 day).
-        return TimeSpan.FromTicks(Math.Abs(minPwdAgeRaw));
+        return AdInterval.Parse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MinPwdAge)) ?? TimeSpan.Zero;
     }
 
     /// <summary>
@@ -539,7 +536,7 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
     /// <summary>
     /// Reads <c>maxPwdAge</c> from the rootDSE. AD stores this as a negative 100-ns interval
     /// (e.g. <c>-77760000000000</c> = 90 days). Returns <see cref="TimeSpan.MaxValue"/> when the
-    /// domain has no expiry policy (value is 0) or rootDSE is unavailable.
+    /// domain has no expiry policy (value is 0 or "never") or rootDSE is unavailable.
     /// </summary>
     public TimeSpan GetDomainMaxPasswordAge()
     {
@@ -554,15 +551,11 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
             }
 
             var rootDse = session.RootDse;
-            if (rootDse is null || !rootDse.Attributes.Contains(LdapAttributeNames.MaxPwdAge))
-                return TimeSpan.MaxValue;
+            if (rootDse is null) return TimeSpan.MaxValue;
 
-            if (!long.TryParse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MaxPwdAge), out var raw))
-                return TimeSpan.MaxValue;
-
-            // 0 = no expiry policy (matches Windows provider semantics).
-            if (raw == 0) return TimeSpan.MaxValue;
-            return TimeSpan.FromTicks(Math.Abs(raw));
+            // Missing or 0 means no expiry policy; "never" already arrives as TimeSpan.MaxValue.
+            var maxAge = AdInterval.Parse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MaxPwdAge));
+            return maxAge is { } age && age != TimeSpan.Zero ? age : TimeSpan.MaxValue;
         }
         catch (Exception ex) when (ex is LdapException or DirectoryOperationException)
         {
@@ -600,18 +593,10 @@ public sealed class LdapPasswordChangeProvider : IPasswordChanger, IPasswordStat
                 int.TryParse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MinPwdLength), out var lenParsed))
                 minLen = lenParsed;
 
-            long minAgeTicks = 0;
-            if (rootDse.Attributes.Contains(LdapAttributeNames.MinPwdAge) &&
-                long.TryParse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MinPwdAge), out var minAgeRaw))
-                minAgeTicks = Math.Abs(minAgeRaw);
-
-            long maxAgeTicks = 0;
-            if (rootDse.Attributes.Contains(LdapAttributeNames.MaxPwdAge) &&
-                long.TryParse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MaxPwdAge), out var maxAgeRaw))
-                maxAgeTicks = Math.Abs(maxAgeRaw);
-
-            var minAgeDays = (int)TimeSpan.FromTicks(minAgeTicks).TotalDays;
-            var maxAgeDays = (int)TimeSpan.FromTicks(maxAgeTicks).TotalDays;
+            var minAgeDays = AdInterval.ToPolicyDays(
+                AdInterval.Parse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MinPwdAge)));
+            var maxAgeDays = AdInterval.ToPolicyDays(
+                AdInterval.Parse(GetFirstStringValueOrNull(rootDse, LdapAttributeNames.MaxPwdAge)));
 
             // STAB-021: complexity + history live on the domain-root domainDNS object
             // (pwdProperties bitmask, pwdHistoryLength), not on rootDSE. Best-effort:
