@@ -35,12 +35,12 @@ export function PasswordStrengthMeter({ password }: Props) {
             import('@zxcvbn-ts/language-common'),
             import('@zxcvbn-ts/language-en'),
           ]);
-          coreModule.zxcvbnOptions.setOptions({
+          const zxcvbn = new coreModule.ZxcvbnFactory({
             translations: en.translations,
             graphs: common.adjacencyGraphs,
             dictionary: { ...common.dictionary, ...en.dictionary },
           });
-          const fn: ZxcvbnFn = (pwd) => coreModule.zxcvbn(pwd);
+          const fn: ZxcvbnFn = (pwd) => zxcvbn.check(pwd);
           zxcvbnRef.current = fn;
           setLoaded(true);
           evaluate(fn);

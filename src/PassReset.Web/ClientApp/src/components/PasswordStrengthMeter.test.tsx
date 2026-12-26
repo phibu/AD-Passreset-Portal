@@ -35,4 +35,13 @@ describe('PasswordStrengthMeter', () => {
     render(<PasswordStrengthMeter password="" />);
     expect(screen.queryByRole('progressbar')).toBeNull();
   });
+
+  it.each([
+    ['password', 'Very Weak', '20'],
+    ['xK9#mQ2$vL7!pR', 'Very Strong', '100'],
+  ])('loads zxcvbn and rates %s as %s', async (password, label, value) => {
+    render(<PasswordStrengthMeter password={password} />);
+    expect(await screen.findByText(label, {}, { timeout: 10_000 })).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', value);
+  }, 15_000);
 });
