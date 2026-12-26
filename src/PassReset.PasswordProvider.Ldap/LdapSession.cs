@@ -68,7 +68,7 @@ public sealed class LdapSession : ILdapSession
                     distinguishedName: null,
                     ldapFilter: "(objectClass=*)",
                     searchScope: SearchScope.Base,
-                    attributeList: new[] { "defaultNamingContext", "dnsHostName", "minPwdAge", "maxPwdAge", "minPwdLength" });
+                    attributeList: new[] { "defaultNamingContext", "dnsHostName" });
                 var resp = (SearchResponse)_conn.SendRequest(req);
                 _rootDse = resp.Entries.Count > 0 ? resp.Entries[0] : null;
             }

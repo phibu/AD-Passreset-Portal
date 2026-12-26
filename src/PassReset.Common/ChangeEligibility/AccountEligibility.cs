@@ -87,7 +87,11 @@ public sealed class AccountEligibility : IAccountEligibility
         if (facts.PasswordLastSet is not { } lastSet)
             return null;
 
+        // A DC clock ahead of ours gives a negative value; with a "never" minimum age (TimeSpan.MaxValue)
+        // the subtraction below would then overflow.
         var elapsed = _time.GetUtcNow() - lastSet;
+        if (elapsed < TimeSpan.Zero)
+            elapsed = TimeSpan.Zero;
         if (elapsed >= minAge)
             return null;
 
