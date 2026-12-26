@@ -23,6 +23,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - **NuGet dependency refresh.** `Microsoft.Extensions.*` / `System.DirectoryServices.*` 10.0.8 → 10.0.15, `Serilog` 4.3.1 → 4.4.2, `NSubstitute` 5.3.0 → 6.2.0 (tests only). *(deps)*
 - **MailKit 4.17.0 → 5.0.0.** SMTP now uses `MimeKit.Core`, so `BouncyCastle.Cryptography` is no longer shipped. TLS, certificate, timeout and authentication behavior is unchanged. *(web, deps)*
 - **Startup log names the directory adapter.** The `PassReset starting` line now includes `DirectoryAdapter: …` (for example `LdapPasswordChangeProvider`). *(web)*
+- **Serilog.Sinks.File 7.0.0 → 8.0.0.** The log file is now flushed on every `Fatal` event. *(web, deps)*
 
 ### Removed
 
