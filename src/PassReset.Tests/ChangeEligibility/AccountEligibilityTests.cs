@@ -177,6 +177,18 @@ public sealed class AccountEligibilityTests
     }
 
     [Fact]
+    public void MinimumAgeNever_WithPasswordSetAheadOfTheLocalClock_IsTooRecentlyChanged()
+    {
+        // The adapters report AD's "never" value as TimeSpan.MaxValue. A pwdLastSet from a DC whose
+        // clock is ahead makes the elapsed time negative; the remaining time must not overflow.
+        var sut = BuildSut();
+
+        var result = sut.Evaluate(ChangedAgo(TimeSpan.FromSeconds(-5), TimeSpan.MaxValue));
+
+        Assert.Equal(ApiErrorCode.PasswordTooRecentlyChanged, result?.ErrorCode);
+    }
+
+    [Fact]
     public void MinimumAgeRuleDisabled_DoesNotReadTheAge_AndBlocksNothing()
     {
         var sut = BuildSut(enforceMinimumPasswordAge: false);
