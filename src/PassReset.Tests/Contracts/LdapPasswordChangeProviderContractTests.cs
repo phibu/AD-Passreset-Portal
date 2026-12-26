@@ -37,9 +37,10 @@ public sealed class LdapPasswordChangeProviderContractTests : IPasswordChangerCo
 
     protected override IPasswordChanger CreateProviderEnforcingMinimumAge()
     {
-        // AD stores minPwdAge as a negative 100-ns interval.
-        _fake.RootDse = MakeEntry(string.Empty,
-            (LdapAttributeNames.MinPwdAge, (-TimeSpan.FromDays(1).Ticks).ToString()));
+        // AD stores minPwdAge on the domain root object, as a negative 100-ns interval.
+        _fake.RootDse = MakeEntry(string.Empty, (LdapAttributeNames.DefaultNamingContext, BaseDn));
+        _fake.OnSearch("(objectClass=domainDNS)", MakeResponse(MakeEntry(BaseDn,
+            (LdapAttributeNames.MinPwdAge, (-TimeSpan.FromDays(1).Ticks).ToString()))));
         return Build(restrictedGroup: null, enforceMinimumAge: true);
     }
 

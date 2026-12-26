@@ -266,7 +266,7 @@ public class LdapPasswordChangeProviderTests
             MakeResponse(MakeEntry("CN=Alice,OU=Users,DC=corp,DC=example,DC=com",
                 (LdapAttributeNames.MemberOf, "CN=Domain Admins,CN=Users,DC=corp,DC=example,DC=com"),
                 (LdapAttributeNames.PwdLastSet, DateTime.UtcNow.AddHours(-1).ToFileTimeUtc().ToString()))));
-        fake.RootDse = MakeEntry("",
+        SeedDomainRoot(fake,
             (LdapAttributeNames.MinPwdAge, (-TimeSpan.FromDays(1).Ticks).ToString()));
     }
 
@@ -469,7 +469,7 @@ public class LdapPasswordChangeProviderTests
             "(objectClass=user)",
             MakeResponse(MakeEntry("CN=Alice,OU=Users,DC=corp,DC=example,DC=com",
                 (LdapAttributeNames.PwdLastSet, "0"))));
-        fake.RootDse = MakeEntry("",
+        SeedDomainRoot(fake,
             (LdapAttributeNames.MinPwdAge, minPwdAgeTicks.ToString()));
         fake.OnModify(
             "CN=Alice,OU=Users,DC=corp,DC=example,DC=com",
@@ -570,7 +570,7 @@ public class LdapPasswordChangeProviderTests
             "(objectClass=user)",
             MakeResponse(MakeEntry("CN=Alice,OU=Users,DC=corp,DC=example,DC=com",
                 (LdapAttributeNames.PwdLastSet, pwdLastSet.ToString()))));
-        fake.RootDse = MakeEntry("",
+        SeedDomainRoot(fake,
             (LdapAttributeNames.MinPwdAge, minPwdAgeTicks.ToString()));
 
         var result = await sut.PerformPasswordChangeAsync("alice", "OldPass1!", "NewPass1!");
@@ -642,11 +642,11 @@ public class LdapPasswordChangeProviderTests
     }
 
     [Fact]
-    public void GetDomainMaxPasswordAge_ReadsRootDseMaxPwdAge()
+    public void GetDomainMaxPasswordAge_ReadsDomainRootMaxPwdAge()
     {
         var (sut, fake) = Build();
         var maxPwdAge = -TimeSpan.FromDays(90).Ticks;
-        fake.RootDse = MakeEntry("",
+        SeedDomainRoot(fake,
             (LdapAttributeNames.MaxPwdAge, maxPwdAge.ToString()));
 
         var age = sut.GetDomainMaxPasswordAge();
@@ -666,10 +666,10 @@ public class LdapPasswordChangeProviderTests
     }
 
     [Fact]
-    public async Task GetEffectivePasswordPolicyAsync_ReturnsPolicyFromRootDse()
+    public async Task GetEffectivePasswordPolicyAsync_ReturnsPolicyFromDomainRoot()
     {
         var (sut, fake) = Build();
-        fake.RootDse = MakeEntry("",
+        SeedDomainRoot(fake,
             (LdapAttributeNames.MinPwdLength, "8"),
             (LdapAttributeNames.MaxPwdAge, (-TimeSpan.FromDays(42).Ticks).ToString()));
 
@@ -679,6 +679,71 @@ public class LdapPasswordChangeProviderTests
         // PasswordPolicy property is named MinLength (not MinPasswordLength) — see PassReset.Common.PasswordPolicy.
         Assert.Equal(8, policy!.MinLength);
         Assert.Equal(42, policy.MaxAgeDays);
+    }
+
+    // AD's "never" value for minPwdAge/maxPwdAge (0x8000000000000000). Math.Abs overflows on it (issue #142).
+    private static readonly string NeverInterval = long.MinValue.ToString();
+
+    [Fact]
+    public void GetDomainMaxPasswordAge_Never_ReturnsMaxValue()
+    {
+        var (sut, fake) = Build();
+        SeedDomainRoot(fake,
+            (LdapAttributeNames.MaxPwdAge, NeverInterval));
+
+        Assert.Equal(TimeSpan.MaxValue, sut.GetDomainMaxPasswordAge());
+    }
+
+    [Fact]
+    public void GetDomainMaxPasswordAge_Zero_ReturnsMaxValue()
+    {
+        var (sut, fake) = Build();
+        SeedDomainRoot(fake,
+            (LdapAttributeNames.MaxPwdAge, "0"));
+
+        Assert.Equal(TimeSpan.MaxValue, sut.GetDomainMaxPasswordAge());
+    }
+
+    [Fact]
+    public async Task GetEffectivePasswordPolicyAsync_NeverAges_ReportsZeroDays()
+    {
+        var (sut, fake) = Build();
+        SeedDomainRoot(fake,
+            (LdapAttributeNames.MinPwdLength, "8"),
+            (LdapAttributeNames.MinPwdAge, NeverInterval),
+            (LdapAttributeNames.MaxPwdAge, NeverInterval));
+
+        var policy = await sut.GetEffectivePasswordPolicyAsync();
+
+        Assert.NotNull(policy);
+        Assert.Equal(8, policy!.MinLength);
+        Assert.Equal(0, policy.MinAgeDays);
+        Assert.Equal(0, policy.MaxAgeDays);
+    }
+
+    [Fact]
+    public async Task PerformPasswordChangeAsync_MinPwdAgeNever_BlocksWithoutThrowing()
+    {
+        var (sut, fake) = Build(new PasswordChangeOptions
+        {
+            AllowedUsernameAttributes = new[] { "samaccountname" },
+            EnforceMinimumPasswordAge = true,
+            BaseDn = "DC=corp,DC=example,DC=com",
+        });
+        fake.OnSearch(
+            "(sAMAccountName=alice)",
+            MakeResponse(MakeEntry("CN=Alice,OU=Users,DC=corp,DC=example,DC=com")));
+        fake.OnSearch(
+            "(objectClass=user)",
+            MakeResponse(MakeEntry("CN=Alice,OU=Users,DC=corp,DC=example,DC=com",
+                (LdapAttributeNames.PwdLastSet, DateTime.UtcNow.AddDays(-400).ToFileTimeUtc().ToString()))));
+        SeedDomainRoot(fake,
+            (LdapAttributeNames.MinPwdAge, NeverInterval));
+
+        var result = await sut.PerformPasswordChangeAsync("alice", "OldPass1!", "NewPass1!");
+
+        Assert.Equal(ApiErrorCode.PasswordTooRecentlyChanged, result?.ErrorCode);
+        Assert.Equal(0, fake.ModifyCallCount);
     }
 
     [Fact]
@@ -696,13 +761,9 @@ public class LdapPasswordChangeProviderTests
     public async Task GetEffectivePasswordPolicyAsync_ReadsComplexityFromDomainRoot()
     {
         var (sut, fake) = Build();
-        fake.RootDse = MakeEntry("",
-            (LdapAttributeNames.MinPwdLength, "8"),
-            ("defaultNamingContext", "DC=corp,DC=example,DC=com"));
-        fake.OnSearch("objectClass=domainDNS",
-            MakeResponse(MakeEntry("DC=corp,DC=example,DC=com",
-                ("pwdProperties", "1"),
-                ("pwdHistoryLength", "24"))));
+        SeedDomainRoot(fake,
+            (LdapAttributeNames.PwdProperties, "1"),
+            (LdapAttributeNames.PwdHistoryLength, "24"));
 
         var policy = await sut.GetEffectivePasswordPolicyAsync();
 
@@ -715,13 +776,9 @@ public class LdapPasswordChangeProviderTests
     public async Task GetEffectivePasswordPolicyAsync_NoComplexityBit_ReportsFalse()
     {
         var (sut, fake) = Build();
-        fake.RootDse = MakeEntry("",
-            (LdapAttributeNames.MinPwdLength, "8"),
-            ("defaultNamingContext", "DC=corp,DC=example,DC=com"));
-        fake.OnSearch("objectClass=domainDNS",
-            MakeResponse(MakeEntry("DC=corp,DC=example,DC=com",
-                ("pwdProperties", "0"),
-                ("pwdHistoryLength", "0"))));
+        SeedDomainRoot(fake,
+            (LdapAttributeNames.PwdProperties, "0"),
+            (LdapAttributeNames.PwdHistoryLength, "0"));
 
         var policy = await sut.GetEffectivePasswordPolicyAsync();
 
@@ -731,20 +788,87 @@ public class LdapPasswordChangeProviderTests
     }
 
     [Fact]
-    public async Task GetEffectivePasswordPolicyAsync_DomainRootSearchThrows_StillReturnsPolicy()
+    public async Task GetEffectivePasswordPolicyAsync_DomainRootSearchThrows_ReturnsNull()
     {
         var (sut, fake) = Build();
-        fake.RootDse = MakeEntry("",
-            (LdapAttributeNames.MinPwdLength, "10"),
-            ("defaultNamingContext", "DC=corp,DC=example,DC=com"));
-        fake.OnSearchThrow("objectClass=domainDNS",
-            new DirectoryOperationException("simulated domain-root failure"));
+        SeedFailingDomainRoot(fake);
+
+        // Null, not an all-zero policy: the cache keeps a policy for 1 hour and null for 60 seconds.
+        Assert.Null(await sut.GetEffectivePasswordPolicyAsync());
+    }
+
+    [Fact]
+    public async Task GetEffectivePasswordPolicyAsync_ReadsAllValuesFromDomainRoot_WithOneSearch()
+    {
+        var (sut, fake) = Build();
+        SeedDomainRoot(fake,
+            (LdapAttributeNames.MinPwdLength, "12"),
+            (LdapAttributeNames.MinPwdAge, (-TimeSpan.FromDays(1).Ticks).ToString()),
+            (LdapAttributeNames.MaxPwdAge, (-TimeSpan.FromDays(42).Ticks).ToString()),
+            (LdapAttributeNames.PwdProperties, "1"),
+            (LdapAttributeNames.PwdHistoryLength, "24"));
 
         var policy = await sut.GetEffectivePasswordPolicyAsync();
 
-        Assert.NotNull(policy);
-        Assert.Equal(10, policy!.MinLength);
-        Assert.False(policy.RequiresComplexity);
-        Assert.Equal(0, policy.HistoryLength);
+        Assert.Equal(new PasswordPolicy(12, true, 24, 1, 42), policy);
+        Assert.Equal(1, fake.SearchCallCount);
+    }
+
+    [Fact]
+    public async Task GetEffectivePasswordPolicyAsync_NoAttributesOnDomainRoot_ReportsNoPolicyValues()
+    {
+        var (sut, fake) = Build();
+        SeedDomainRoot(fake);
+
+        var policy = await sut.GetEffectivePasswordPolicyAsync();
+
+        Assert.Equal(new PasswordPolicy(0, false, 0, 0, 0), policy);
+    }
+
+    [Fact]
+    public void GetDomainMaxPasswordAge_DomainRootSearchThrows_ReturnsMaxValue()
+    {
+        var (sut, fake) = Build();
+        SeedFailingDomainRoot(fake);
+
+        Assert.Equal(TimeSpan.MaxValue, sut.GetDomainMaxPasswordAge());
+    }
+
+    [Fact]
+    public async Task PerformPasswordChangeAsync_DomainRootSearchThrows_LeavesTheMinimumAgeToTheDirectory()
+    {
+        var (sut, fake) = Build(new PasswordChangeOptions
+        {
+            AllowedUsernameAttributes = new[] { "samaccountname" },
+            EnforceMinimumPasswordAge = true,
+            BaseDn = DomainDn,
+        });
+        fake.OnSearch("(sAMAccountName=alice)", MakeResponse(MakeEntry($"CN=Alice,OU=Users,{DomainDn}")));
+        SeedFailingDomainRoot(fake);
+        fake.OnModify($"CN=Alice,OU=Users,{DomainDn}", MakeModifyResponse(ResultCode.Success));
+
+        var result = await sut.PerformPasswordChangeAsync("alice", "OldPass1!", "NewPass1!");
+
+        Assert.Null(result);
+        Assert.Equal(1, fake.ModifyCallCount);
+    }
+
+    private const string DomainDn = "DC=corp,DC=example,DC=com";
+
+    /// <summary>
+    /// Seeds the domain password policy where AD keeps it: on the domainDNS object at
+    /// defaultNamingContext. The rootDSE does not return these attributes (issue #143).
+    /// </summary>
+    private static void SeedDomainRoot(FakeLdapSession fake, params (string Name, string Value)[] attrs)
+    {
+        fake.RootDse = MakeEntry("", (LdapAttributeNames.DefaultNamingContext, DomainDn));
+        fake.OnSearch("(objectClass=domainDNS)", MakeResponse(MakeEntry(DomainDn, attrs)));
+    }
+
+    private static void SeedFailingDomainRoot(FakeLdapSession fake)
+    {
+        fake.RootDse = MakeEntry("", (LdapAttributeNames.DefaultNamingContext, DomainDn));
+        fake.OnSearchThrow("(objectClass=domainDNS)",
+            new DirectoryOperationException("simulated domain-root failure"));
     }
 }
