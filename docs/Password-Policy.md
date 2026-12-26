@@ -80,17 +80,14 @@ On any failure the whole read returns `null` (the panel then renders nothing).
 
 ### LDAP provider (`ProviderMode: Ldap`, cross-platform)
 
-Splits the read across two queries:
+Reads the same five attributes, with the same mapping, from the domain root:
 
-1. **rootDSE** supplies `minPwdLength`, `minPwdAge`, and `maxPwdAge`.
-2. A **Base-scope `(objectClass=domainDNS)` search on `defaultNamingContext`**
-   (the domain root) supplies complexity and history:
-   - `pwdProperties` bit `0x1` → `RequiresComplexity`
-   - `pwdHistoryLength` → `HistoryLength`
+1. The **rootDSE** supplies `defaultNamingContext`, the DN of the domain root. It
+   does not return the policy attributes.
+2. One **Base-scope `(objectClass=domainDNS)` search** on that DN returns all five
+   attributes. A missing attribute reports `0` / `false`.
 
-The domain-root read in step 2 is best-effort: **any failure degrades complexity
-to `false` and history to `0`** so the panel still renders length and age. A
-bind or rootDSE failure returns `null`.
+A bind, rootDSE or domain-root failure returns `null`.
 
 ## Fine-grained password policies (FGPP / PSO)
 

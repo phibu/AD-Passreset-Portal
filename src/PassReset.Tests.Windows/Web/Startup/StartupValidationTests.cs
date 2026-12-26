@@ -1,6 +1,9 @@
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using PassReset.Web.Models;
 
@@ -24,9 +27,35 @@ public class StartupValidationTests
 {
     /// <summary>
     /// Factory for the invalid-PasswordChangeOptions scenario (empty LdapHostnames + out-of-range port).
+    /// <para>
+    /// <c>Program</c> runs on its own thread, so <c>app.Run()</c> can fail validation and dispose the
+    /// host before <see cref="WebApplicationFactory{TEntryPoint}"/> reads <c>Services</c> to wait for
+    /// the start. The test then sees an <see cref="ObjectDisposedException"/> instead of the
+    /// validation failure. <see cref="GatedLifetime"/> holds the start until the factory waits.
+    /// </para>
     /// </summary>
     public sealed class InvalidPasswordChangeOptionsFactory : WebApplicationFactory<Program>
     {
+        private readonly TaskCompletionSource _factoryIsWaiting =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override IHost CreateHost(IHostBuilder builder)
+        {
+            var host = builder.Build();
+            // Returns at its first await, after it has read host.Services.
+            var started = host.StartAsync();
+            _factoryIsWaiting.SetResult();
+            started.GetAwaiter().GetResult();
+            return host;
+        }
+
+        // The host awaits IHostLifetime.WaitForStartAsync before it runs the ValidateOnStart validators.
+        private sealed class GatedLifetime(Task gate) : IHostLifetime
+        {
+            public Task WaitForStartAsync(CancellationToken cancellationToken) => gate.WaitAsync(cancellationToken);
+            public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        }
+
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment("Development");
@@ -48,6 +77,8 @@ public class StartupValidationTests
                     ["PasswordChangeOptions:LdapPort"] = "99999",
                 });
             });
+            builder.ConfigureTestServices(services =>
+                services.AddSingleton<IHostLifetime>(new GatedLifetime(_factoryIsWaiting.Task)));
         }
     }
 
